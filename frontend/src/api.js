@@ -1,3 +1,5 @@
+import { tap, track } from "./analytics.js";
+
 const BASE = "/api";
 
 export class AuthRequiredError extends Error {}
@@ -32,25 +34,25 @@ export function fetchAuthConfig() {
 }
 
 export function login(username, password) {
-  return request("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) });
+  return request("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }).then(tap("login"));
 }
 
 export function signup(username, password, signupCode) {
   return request("/auth/signup", {
     method: "POST",
     body: JSON.stringify({ username, password, signup_code: signupCode || null }),
-  });
+  }).then(tap("sign_up", { method: "new" }));
 }
 
 export function startGuest() {
-  return request("/auth/guest", { method: "POST" });
+  return request("/auth/guest", { method: "POST" }).then(tap("guest_start"));
 }
 
 export function saveGuest(username, password, signupCode) {
   return request("/auth/upgrade", {
     method: "POST",
     body: JSON.stringify({ username, password, signup_code: signupCode || null }),
-  });
+  }).then(tap("sign_up", { method: "guest_upgrade" }));
 }
 
 export function logout() {
@@ -61,7 +63,7 @@ export function createProject(name) {
   return request("/projects", {
     method: "POST",
     body: JSON.stringify({ name }),
-  });
+  }).then(tap("subject_create"));
 }
 
 export function fetchProjects() {
@@ -128,6 +130,7 @@ export async function uploadNotes(projectId, fileList) {
   }
   const res = await fetch(`${BASE}/notes`, { method: "POST", body });
   if (!res.ok) throw await failure(res, "/notes");
+  track("notes_upload", { file_count: fileList.length });
   return res.json();
 }
 
@@ -135,7 +138,7 @@ export function answerQuiz(sessionId, projectId, quizId, choice) {
   return request("/quiz/answer", {
     method: "POST",
     body: JSON.stringify({ session_id: sessionId, project_id: projectId, quiz_id: quizId, choice }),
-  });
+  }).then(tap("quiz_answer"));
 }
 
 export function fetchReview(projectId) {
@@ -143,7 +146,7 @@ export function fetchReview(projectId) {
 }
 
 export function createSampleProject() {
-  return request("/projects/sample", { method: "POST" });
+  return request("/projects/sample", { method: "POST" }).then(tap("sample_subject_start"));
 }
 
 // Streams one chat turn. onEvent gets {type: "status"|"delta", text}; resolves with the
@@ -168,8 +171,14 @@ export async function sendMessageStream(sessionId, projectId, message, onEvent) 
     for (const part of parts) {
       if (!part.startsWith("data: ")) continue;
       const event = JSON.parse(part.slice(6));
-      if (event.type === "done") return event.messages;
-      if (event.type === "error") throw new Error(event.detail);
+      if (event.type === "done") {
+        track("question_send");
+        return event.messages;
+      }
+      if (event.type === "error") {
+        track("question_fail");
+        throw new Error(event.detail);
+      }
       onEvent(event);
     }
   }
