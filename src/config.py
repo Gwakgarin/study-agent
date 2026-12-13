@@ -20,6 +20,9 @@ class Settings(BaseSettings):
 
     # Reads retrieved notes and decides whether they can answer; when not, the agent gets no results.
     gate_model: str = "gpt-4o-mini"
+    # Only for reasoning models (gpt-6-luna and the like), which take no temperature. "none" keeps
+    # the gate as quick as gpt-4o-mini; the chat loop always uses "none" (src/models.py).
+    reasoning_effort: str = "none"
     answer_gate: bool = True
     # Last resort when the gate turns the first two searches away: search again with likely
     # textbook terms added (src/expand.py). Costs one extra model call, and only on those misses.
@@ -60,12 +63,15 @@ class Settings(BaseSettings):
     daily_cost_limit_usd: float = 1.0
     # Each chat request is kept in request_log (question, search results, gate, tokens, cost) this long.
     request_log_retention_days: int = 90
-    # USD per million tokens (input, output). Update when OpenAI changes prices; a model missing
-    # here is logged with cost 0 and priced=false so it stands out.
-    model_prices_per_million: dict[str, tuple[float, float]] = {
-        "gpt-4o-mini": (0.15, 0.60),
-        "gpt-4o": (2.50, 10.00),
-        "text-embedding-3-small": (0.02, 0.0),
+    # USD per million tokens: (input, cached input, output). Update when OpenAI changes prices.
+    # A model missing here is billed at the highest price in this table (see reqlog.cost_of) and
+    # logged with priced=false, so a misspelled model name cannot get around the daily cost cap.
+    model_prices_per_million: dict[str, tuple[float, float, float]] = {
+        "gpt-4o-mini": (0.15, 0.075, 0.60),
+        "gpt-4o": (2.50, 1.25, 10.00),
+        # Replaces gpt-4o and gpt-4o-mini when they shut down on 2027-01-14.
+        "gpt-6-luna": (0.10, 0.01, 0.50),
+        "text-embedding-3-small": (0.02, 0.02, 0.0),
     }
     max_upload_mb: int = 5
     max_notes_per_project: int = 20

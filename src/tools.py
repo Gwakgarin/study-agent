@@ -8,6 +8,7 @@ from src.config import settings
 from src.expand import expand_query
 from src.gate import can_answer
 from src.ingest import get_client
+from src.models import chat_options
 from src.search import search_notes as _search_notes
 from src.tracker import get_weak_topics as _get_weak_topics
 from src.tracker import record_answer as _record_answer
@@ -56,6 +57,7 @@ def generate_quiz(project_id: str, topic: str, difficulty: str = "medium", _trac
         model=QUIZ_MODEL,
         messages=[{"role": "user", "content": prompt}],
         response_format={"type": "json_object"},
+        **chat_options(QUIZ_MODEL),
     )
     if _trace is not None:
         _trace.add_usage("quiz", QUIZ_MODEL, getattr(response, "usage", None))

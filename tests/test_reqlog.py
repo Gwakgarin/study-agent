@@ -39,9 +39,31 @@ def _usage(prompt, completion):
     return SimpleNamespace(prompt_tokens=prompt, completion_tokens=completion)
 
 
-def test_cost_uses_configured_prices_and_unknown_models_cost_nothing():
+def test_cost_uses_configured_prices():
     assert reqlog.cost_of("gpt-4o-mini", 1_000_000, 1_000_000) == pytest.approx(0.75)
-    assert reqlog.cost_of("some-new-model", 1000, 1000) == 0.0
+
+
+def test_cached_input_is_billed_at_the_cached_price():
+    # 600k fresh at $0.15 + 400k cached at $0.075 + 1M output at $0.60
+    assert reqlog.cost_of("gpt-4o-mini", 1_000_000, 1_000_000, 400_000) == pytest.approx(0.09 + 0.03 + 0.60)
+    assert reqlog.cost_of("gpt-6-luna", 1_000_000, 0, 1_000_000) == pytest.approx(0.01)
+    # A cached count above the input count is clamped, never a negative fresh part.
+    assert reqlog.cost_of("gpt-6-luna", 100, 0, 500) == pytest.approx(100 * 0.01 / 1_000_000)
+
+
+def test_unknown_model_is_billed_at_the_highest_price_in_the_table():
+    # gpt-4o is the most expensive row: $2.50 input, $1.25 cached, $10 output per million.
+    assert reqlog.cost_of("gpt-6-lunna", 1_000_000, 1_000_000) == pytest.approx(12.50)
+    assert reqlog.cost_of("gpt-6-lunna", 1_000_000, 0, 1_000_000) == pytest.approx(1.25)
+    assert reqlog.cost_of("gpt-6-lunna", 1000, 1000) > 0
+
+
+def test_unknown_model_is_marked_unpriced():
+    trace = reqlog.Trace("u", False, "p", "s", "chat", "q")
+    trace.add_usage("chat", "gpt-6-lunna", _usage(1000, 10))
+    trace.add_usage("chat", "gpt-6-luna", _usage(1000, 10))
+    assert [c["priced"] for c in trace.llm_calls] == [False, True]
+    assert trace.llm_calls[0]["cost_usd"] > trace.llm_calls[1]["cost_usd"] > 0
 
 
 def test_chat_request_is_logged_with_search_gate_tokens_and_cost(client, monkeypatch):
@@ -228,8 +250,7 @@ def test_cached_input_tokens_are_kept_apart(client, monkeypatch):
 
     [row] = _rows()
     assert row["input_tokens"] == 2000 and row["cached_input_tokens"] == 1536
-    # Still priced as full input: an upper bound for the spending cap.
-    assert row["cost_usd"] == pytest.approx((2000 * 0.15 + 10 * 0.60) / 1_000_000)
+    assert row["cost_usd"] == pytest.approx((464 * 0.15 + 1536 * 0.075 + 10 * 0.60) / 1_000_000)
 
 
 def test_server_start_removes_expired_rows(client, monkeypatch):

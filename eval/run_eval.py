@@ -23,11 +23,12 @@ from pathlib import Path
 import faiss
 import numpy as np
 
-from src import search
+from src import reqlog, search
 from src.agent import new_conversation, run_turn_stream
 from src.config import settings
 from src.hybrid import BM25, fuse
 from src.ingest import EMBEDDING_MODEL, chunk_document, embedding_text, get_client
+from src.models import deterministic
 from src.rag_eval import first_hit_rank, gate_failures, hit_rate_at_k, mean_reciprocal_rank
 
 EVAL_DIR = Path(__file__).resolve().parent
@@ -206,7 +207,7 @@ def judge(question: dict, context: str, answer: str, model: str) -> dict:
         model=model,
         messages=[{"role": "user", "content": prompt}],
         response_format={"type": "json_object"},
-        temperature=0,
+        **deterministic(model),
     )
     return json.loads(response.choices[0].message.content)
 
@@ -233,7 +234,9 @@ def evaluate_answers(
         # Same loop the chat screen uses. first_feedback = the first thing the user sees
         # (a "searching notes" status or text); first_token = the first word of the answer.
         first_feedback = first_token = None
-        for kind, _ in run_turn_stream(messages, EVAL_PROJECT_ID):
+        # Collects the agent's own token use and gate decisions (not the judge's).
+        trace = reqlog.Trace("eval", False, EVAL_PROJECT_ID, "eval", "eval", q["question"])
+        for kind, _ in run_turn_stream(messages, EVAL_PROJECT_ID, trace):
             now = time.perf_counter() - started
             first_feedback = first_feedback or now
             if kind == "delta":
@@ -260,6 +263,11 @@ def evaluate_answers(
                 "latency_s": round(latency, 2),
                 "first_feedback_s": round(first_feedback or latency, 2),
                 "first_token_s": round(first_token or latency, 2),
+                "cost_usd": sum(c["cost_usd"] for c in trace.llm_calls),
+                "input_tokens": sum(c["input_tokens"] for c in trace.llm_calls),
+                "output_tokens": sum(c["output_tokens"] for c in trace.llm_calls),
+                "model_calls": len([c for c in trace.llm_calls if c["kind"] != "embedding"]),
+                "gate": trace.gate,
                 "self_grade": self_grade,
                 **grade,
             }
@@ -293,6 +301,12 @@ def evaluate_answers(
         "latency_max_s": latencies[-1],
         "first_feedback_p50_s": feedback[len(feedback) // 2],
         "first_token_p50_s": tokens[len(tokens) // 2],
+        "first_token_p90_s": tokens[int(len(tokens) * 0.9)],
+        "agent_cost_usd": round(sum(r["cost_usd"] for r in rows), 4),
+        "agent_cost_per_question_usd": round(sum(r["cost_usd"] for r in rows) / len(rows), 6),
+        "model_calls_per_question": round(sum(r["model_calls"] for r in rows) / len(rows), 2),
+        # A gate error fails open, so a model the gate cannot call looks like a perfect pass rate.
+        "gate_errors": sum(1 for r in rows for g in r["gate"] if g["error"] and g["error"] != "no search results"),
         "rows": rows,
     }
 

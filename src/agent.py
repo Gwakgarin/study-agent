@@ -4,6 +4,7 @@ import json
 
 from src.config import settings
 from src.ingest import get_client
+from src.models import chat_options
 from src.refusal import HOLD_CHARS, clip_refusal, first_sentence_end
 from src.tools import TOOL_SCHEMAS, build_tool_functions
 
@@ -73,6 +74,7 @@ def run_turn(messages: list[dict], project_id: str, trace=None) -> list[dict]:
             messages=messages,
             tools=TOOL_SCHEMAS,
             tool_choice=_tool_choice(round_no),
+            **chat_options(CHAT_MODEL),
         )
         if trace is not None:
             trace.add_usage("chat", CHAT_MODEL, getattr(response, "usage", None))
@@ -118,6 +120,7 @@ def run_turn_stream(messages: list[dict], project_id: str, trace=None):
             messages=messages,
             tools=TOOL_SCHEMAS,
             tool_choice=_tool_choice(round_no),
+            **chat_options(CHAT_MODEL),
             stream=True,
             # Adds one last chunk with token counts and no choices.
             stream_options={"include_usage": True},

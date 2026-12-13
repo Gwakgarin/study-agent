@@ -8,6 +8,7 @@ import json
 
 from src.config import settings
 from src.ingest import get_client
+from src.models import deterministic
 
 # The model first names the concept the question points at, then checks the chunks for it.
 # Without that step it turned away questions that describe a concept instead of naming it
@@ -42,7 +43,7 @@ def can_answer(
             model=settings.gate_model,
             messages=[{"role": "user", "content": PROMPT.format(ask=ask, context=context)}],
             response_format={"type": "json_object"},
-            temperature=0,
+            **deterministic(settings.gate_model),
         )
         if trace is not None:
             trace.add_usage("gate", settings.gate_model, getattr(response, "usage", None))

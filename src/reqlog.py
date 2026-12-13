@@ -67,13 +67,21 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def cost_of(model: str, input_tokens: int, output_tokens: int) -> float:
-    """USD for one call, from the per-million-token prices in settings. Unknown models count as 0
-    and are listed in the row's llm_calls, so a missing price shows up instead of hiding."""
-    price = settings.model_prices_per_million.get(model)
+def cost_of(model: str, input_tokens: int, output_tokens: int, cached_input_tokens: int = 0) -> float:
+    """USD for one call, from the per-million-token prices in settings.
+
+    input_tokens includes the cached ones, so the cached part is billed at the cached price and
+    the rest at the input price. A model missing from the table is billed at the highest input,
+    cached and output price in it, so a wrong model name cannot slip under the daily cost cap;
+    add_usage marks it priced=false. The API reports cached reads only: cache writes are not
+    billed separately for these models and have no token count in the response, so none is added.
+    """
+    prices = settings.model_prices_per_million
+    price = prices.get(model)
     if price is None:
-        return 0.0
-    return (input_tokens * price[0] + output_tokens * price[1]) / 1_000_000
+        price = tuple(max(p[i] for p in prices.values()) for i in range(3))
+    cached = min(max(cached_input_tokens, 0), input_tokens)
+    return ((input_tokens - cached) * price[0] + cached * price[1] + output_tokens * price[2]) / 1_000_000
 
 
 @dataclass
@@ -96,9 +104,7 @@ class Trace:
         """Record one model call. usage is the SDK's usage object (or None when the response had none)."""
         input_tokens = getattr(usage, "prompt_tokens", 0) or 0
         output_tokens = getattr(usage, "completion_tokens", 0) or 0
-        # Part of input_tokens that OpenAI served from its prompt cache (billed cheaper). Cost
-        # below still prices them as normal input, so it stays an upper bound; this keeps the
-        # count so the real cost can be worked out later.
+        # Part of input_tokens that OpenAI served from its prompt cache (billed at the cached price).
         cached = getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0) or 0
         self.llm_calls.append(
             {
@@ -107,7 +113,7 @@ class Trace:
                 "input_tokens": input_tokens,
                 "cached_input_tokens": cached,
                 "output_tokens": output_tokens,
-                "cost_usd": cost_of(model, input_tokens, output_tokens),
+                "cost_usd": cost_of(model, input_tokens, output_tokens, cached),
                 "priced": model in settings.model_prices_per_million,
                 "usage_missing": usage is None,
             }
