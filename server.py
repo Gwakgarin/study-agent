@@ -338,7 +338,11 @@ def _start_chat(req: ChatRequest, user: dict, endpoint: str) -> tuple[list[dict]
         raise HTTPException(429, f"한 시간에 {limit}번까지 질문할 수 있어요.{hint}")
     day_limit = settings.guest_chat_limit_per_day if guest else settings.chat_limit_per_day
     if reqlog.requests_today(user["id"]) >= day_limit:
-        raise HTTPException(429, f"하루에 {day_limit}번까지 질문할 수 있어요.{hint}")
+        if guest:
+            raise HTTPException(
+                429, "오늘 게스트 질문 한도를 다 썼어요. 기록을 저장하면 더 많이 쓸 수 있어요."
+            )
+        raise HTTPException(429, "오늘 질문 한도를 다 썼어요. 내일 다시 와주세요.")
     messages = load_session(req.session_id) or new_conversation()
     messages.append({"role": "user", "content": req.message})
     usage.record_chat(user["id"])

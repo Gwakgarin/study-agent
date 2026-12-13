@@ -127,7 +127,23 @@ def test_daily_request_limit_blocks_after_the_cap(client, monkeypatch):
     codes = [client.post("/api/chat", json=body).status_code for _ in range(3)]
 
     assert codes == [200, 200, 429]
-    assert "하루에 2번" in client.post("/api/chat", json=body).json()["detail"]
+    assert "오늘 질문 한도를 다 썼어요" in client.post("/api/chat", json=body).json()["detail"]
+
+
+def test_guest_daily_limit_message_points_to_saving_the_account(client, monkeypatch):
+    monkeypatch.setattr(server.settings, "guest_chat_limit_per_day", 1)
+    monkeypatch.setattr(server, "run_turn", lambda messages, project_id, trace=None: messages)
+    guest = TestClient(server.app)
+    guest.post("/api/auth/guest")
+    body = _body(guest)
+
+    assert guest.post("/api/chat", json=body).status_code == 200
+    blocked = guest.post("/api/chat", json=body)
+
+    assert blocked.status_code == 429
+    assert blocked.json()["detail"] == (
+        "오늘 게스트 질문 한도를 다 썼어요. 기록을 저장하면 더 많이 쓸 수 있어요."
+    )
 
 
 def test_daily_cost_limit_stops_everyone(client, monkeypatch):
