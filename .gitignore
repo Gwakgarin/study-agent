@@ -16,3 +16,4 @@ frontend/dist/
 .claude/
 
 eval/.cache/
+eval/results/.run_eval.lock

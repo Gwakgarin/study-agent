@@ -157,3 +157,56 @@ def test_share_is_nan_for_an_empty_group():
 
     assert _share(1, [1, 2]) == 0.5
     assert math.isnan(_share(0, []))
+
+
+def test_second_evaluation_is_refused_while_the_first_is_alive(tmp_path):
+    import os
+
+    import pytest
+
+    from eval.run_eval import acquire_lock
+
+    lock = tmp_path / "run.lock"
+    lock.write_text(str(os.getpid()))  # this test process stands in for a running evaluation
+    with pytest.raises(SystemExit, match="another evaluation is running"):
+        acquire_lock(lock)
+
+
+def test_lock_left_by_a_dead_process_is_replaced(tmp_path):
+    import os
+    import subprocess
+
+    from eval.run_eval import acquire_lock
+
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    lock = tmp_path / "run.lock"
+    lock.write_text(str(dead.pid))
+    acquire_lock(lock)
+    assert lock.read_text() == str(os.getpid())
+    lock.unlink()
+
+
+def test_judge_gets_the_reference_as_plain_text_and_records_usage(monkeypatch):
+    from types import SimpleNamespace
+
+    from eval import run_eval
+
+    seen = {}
+
+    class Completions:
+        def create(self, **kwargs):
+            seen["prompt"] = kwargs["messages"][0]["content"]
+            message = SimpleNamespace(content='{"correct": true, "grounded": true, "refused": false}')
+            usage = SimpleNamespace(prompt_tokens=1200, completion_tokens=15)
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=usage)
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    monkeypatch.setattr(run_eval, "get_client", lambda: client)
+    usage: list = []
+    q = {"question": "q", "answer": "MERGE"}
+    run_eval.judge(q, "ctx", "ans", "gpt-4o", usage)
+    assert "[정답] (null이면 노트에 답이 없는 질문)\nMERGE\n" in seen["prompt"]
+    assert usage[0]["input_tokens"] == 1200 and usage[0]["cost_usd"] > 0
+    run_eval.judge({"question": "q", "answer": None}, "ctx", "ans", "gpt-4o")
+    assert "[정답] (null이면 노트에 답이 없는 질문)\nnull\n" in seen["prompt"]

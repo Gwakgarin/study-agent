@@ -8,6 +8,7 @@ from src.config import settings
 from src.expand import expand_query
 from src.gate import can_answer
 from src.ingest import get_client
+from src.models import chat_options
 from src.search import search_notes as _search_notes
 from src.tracker import get_weak_topics as _get_weak_topics
 from src.tracker import record_answer as _record_answer
@@ -15,28 +16,30 @@ from src.tracker import record_answer as _record_answer
 QUIZ_MODEL = settings.quiz_model
 
 
-def search_notes(project_id: str, query: str, k: int = 5, _question: str | None = None) -> list[dict]:
-    results = _search_notes(project_id, query, k=k)
-    if not settings.answer_gate or can_answer(query, results, _question):
+def search_notes(
+    project_id: str, query: str, k: int = 5, _question: str | None = None, _trace=None
+) -> list[dict]:
+    results = _search_notes(project_id, query, k=k, trace=_trace)
+    if not settings.answer_gate or can_answer(query, results, _question, trace=_trace, stage="first"):
         return results
     # The model's query is often just keywords and can miss what the user's own wording finds.
     if _question and _question != query:
-        retry = _search_notes(project_id, _question, k=k)
-        if can_answer(_question, retry):
+        retry = _search_notes(project_id, _question, k=k, trace=_trace)
+        if can_answer(_question, retry, trace=_trace, stage="user_wording"):
             return retry
     # Still nothing: the question may describe a concept instead of naming it.
     if settings.query_expansion:
-        terms = expand_query(_question or query)
+        terms = expand_query(_question or query, trace=_trace)
         if terms:
             expanded = f"{_question or query} {' '.join(terms)}"
-            extra = _search_notes(project_id, expanded, k=k)
-            if can_answer(_question or query, extra):
+            extra = _search_notes(project_id, expanded, k=k, trace=_trace)
+            if can_answer(_question or query, extra, trace=_trace, stage="expanded"):
                 return extra
     return []
 
 
-def generate_quiz(project_id: str, topic: str, difficulty: str = "medium") -> dict:
-    chunks = _search_notes(project_id, topic, k=3)
+def generate_quiz(project_id: str, topic: str, difficulty: str = "medium", _trace=None) -> dict:
+    chunks = _search_notes(project_id, topic, k=3, trace=_trace)
     if not chunks:
         return {"error": f"'{topic}'에 대한 노트를 찾지 못했습니다. 먼저 관련 노트를 색인했는지 확인하세요."}
 
@@ -54,7 +57,10 @@ def generate_quiz(project_id: str, topic: str, difficulty: str = "medium") -> di
         model=QUIZ_MODEL,
         messages=[{"role": "user", "content": prompt}],
         response_format={"type": "json_object"},
+        **chat_options(QUIZ_MODEL),
     )
+    if _trace is not None:
+        _trace.add_usage("quiz", QUIZ_MODEL, getattr(response, "usage", None))
     quiz = json.loads(response.choices[0].message.content)
     choices = quiz.get("choices")
     answer_index = quiz.get("answer_index")
@@ -150,11 +156,12 @@ TOOL_SCHEMAS = [
 ]
 
 
-def build_tool_functions(project_id: str, question: str | None = None) -> dict:
-    """Bind each tool to a specific project so the model never has to name one itself."""
+def build_tool_functions(project_id: str, question: str | None = None, trace=None) -> dict:
+    """Bind each tool to a specific project so the model never has to name one itself.
+    trace (src/reqlog.Trace), when given, collects searches, gate decisions and token use."""
     return {
-        "search_notes": functools.partial(search_notes, project_id, _question=question),
-        "generate_quiz": functools.partial(generate_quiz, project_id),
+        "search_notes": functools.partial(search_notes, project_id, _question=question, _trace=trace),
+        "generate_quiz": functools.partial(generate_quiz, project_id, _trace=trace),
         "record_answer": functools.partial(record_answer, project_id),
         "get_weak_topics": functools.partial(get_weak_topics, project_id),
     }
