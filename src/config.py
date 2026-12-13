@@ -13,21 +13,23 @@ class Settings(BaseSettings):
     openai_api_key: str | None = None
 
     embedding_model: str = "text-embedding-3-small"
-    chat_model: str = "gpt-4o-mini"
-    quiz_model: str = "gpt-4o-mini"
+    # gpt-4o and gpt-4o-mini shut down on 2027-01-14; docs/luna-evaluation.md compares luna with them.
+    chat_model: str = "gpt-6-luna"
+    quiz_model: str = "gpt-6-luna"
     # Grades answers in eval/. A different model from chat_model, so the agent does not mark its own work.
+    # gpt-4o shuts down on 2027-01-14 too; its replacement is decided separately, by re-grading saved answers.
     judge_model: str = "gpt-4o"
 
     # Reads retrieved notes and decides whether they can answer; when not, the agent gets no results.
-    gate_model: str = "gpt-4o-mini"
+    gate_model: str = "gpt-6-luna"
     # Only for reasoning models (gpt-6-luna and the like), which take no temperature. "none" keeps
-    # the gate as quick as gpt-4o-mini; the chat loop always uses "none" (src/models.py).
+    # the gate quick; the chat loop always uses "none" (src/models.py).
     reasoning_effort: str = "none"
     answer_gate: bool = True
     # Last resort when the gate turns the first two searches away: search again with likely
     # textbook terms added (src/expand.py). Costs one extra model call, and only on those misses.
     query_expansion: bool = True
-    expand_model: str = "gpt-4o-mini"
+    expand_model: str = "gpt-6-luna"
 
     # The OpenAI SDK already retries connection errors, 429 and 5xx with backoff.
     openai_timeout_seconds: float = 30.0

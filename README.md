@@ -122,7 +122,7 @@ flowchart LR
 | 영역 | 기술 |
 |---|---|
 | Backend | Python 3.13 · FastAPI · SQLite |
-| LLM | OpenAI `gpt-4o-mini` (답변, 퀴즈, 답변 가능 여부 확인), 평가 채점 `gpt-4o` |
+| LLM | OpenAI `gpt-6-luna` (답변, 퀴즈, 답변 가능 여부 확인), 평가 채점 `gpt-4o` |
 | 검색 | FAISS + BM25 (RRF), 임베딩 `text-embedding-3-small` |
 | Frontend | React 18 · Vite |
 | 배포·품질 | Docker · Fly.io · Ruff · pytest 219개 · GitHub Actions |
