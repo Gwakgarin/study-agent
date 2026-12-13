@@ -1,11 +1,11 @@
 import { useEffect } from "react";
 import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
-import { trackPage } from "./analytics.js";
-import Landing from "./pages/Landing.jsx";
-import Projects from "./pages/Projects.jsx";
-import ChatApp from "./pages/ChatApp.jsx";
-import Login from "./pages/Login.jsx";
-import RequireAuth from "./components/RequireAuth.jsx";
+import { trackPage } from "./analytics";
+import Landing from "./pages/Landing";
+import Projects from "./pages/Projects";
+import ChatApp from "./pages/ChatApp";
+import Login from "./pages/Login";
+import RequireAuth from "./components/RequireAuth";
 
 function PageViews() {
   const { pathname } = useLocation();

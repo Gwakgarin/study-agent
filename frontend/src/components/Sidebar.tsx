@@ -1,10 +1,19 @@
-function rateColor(rate) {
+import type { ChangeEvent } from "react";
+import type { Note, ReviewTopic, WeakTopic } from "../types";
+
+function rateColor(rate: number) {
   if (rate >= 0.6) return "var(--danger)";
   if (rate >= 0.3) return "var(--warning)";
   return "var(--good)";
 }
 
-function WeakTopicCard({ topic, onPractice, busy }) {
+interface WeakTopicCardProps {
+  topic: WeakTopic;
+  onPractice: (topic: string) => void;
+  busy: boolean;
+}
+
+function WeakTopicCard({ topic, onPractice, busy }: WeakTopicCardProps) {
   const color = rateColor(topic.wrong_rate);
   return (
     <div className="weak-topic-card">
@@ -29,7 +38,7 @@ function WeakTopicCard({ topic, onPractice, busy }) {
   );
 }
 
-function NoteRow({ note }) {
+function NoteRow({ note }: { note: Note }) {
   return (
     <div className="note-row">
       <span className="note-name" title={note.source}>
@@ -38,6 +47,22 @@ function NoteRow({ note }) {
       <span className="note-chunks">{note.chunks}개 조각</span>
     </div>
   );
+}
+
+interface Props {
+  weakTopics: WeakTopic[];
+  reviewTopics: ReviewTopic[];
+  notes: Note[];
+  onReset: () => void;
+  onUpload: (files: FileList) => void;
+  /** Set for guests: opens the save dialog instead of a file picker. */
+  uploadLocked: (() => void) | null;
+  onPractice: (topic: string) => void;
+  uploading: boolean;
+  uploadError: string | null;
+  busy: boolean;
+  isOpen: boolean;
+  onClose: () => void;
 }
 
 export default function Sidebar({
@@ -53,8 +78,8 @@ export default function Sidebar({
   busy,
   isOpen,
   onClose,
-}) {
-  function handleFileChange(e) {
+}: Props) {
+  function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
     const files = e.target.files;
     if (files && files.length > 0) {
       onUpload(files);

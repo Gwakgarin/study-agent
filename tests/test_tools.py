@@ -8,16 +8,18 @@ from src import tools
 @pytest.fixture(autouse=True)
 def _no_expansion_calls(monkeypatch):
     # Expansion would call the model; tests that want it turn it on with their own stub.
-    monkeypatch.setattr(tools, "expand_query", lambda question: [])
+    monkeypatch.setattr(tools, "expand_query", lambda question, trace=None: [])
 
 
 def test_search_notes_delegates_to_search_module(monkeypatch):
     calls = []
     monkeypatch.setattr(
-        tools, "_search_notes", lambda project_id, query, k: calls.append((project_id, query, k)) or [{"text": "x"}]
+        tools,
+        "_search_notes",
+        lambda project_id, query, k, trace=None: calls.append((project_id, query, k)) or [{"text": "x"}],
     )
 
-    monkeypatch.setattr(tools, "can_answer", lambda query, chunks, question=None: True)
+    monkeypatch.setattr(tools, "can_answer", lambda query, chunks, question=None, **_: True)
 
     result = tools.search_notes("p1", "faiss란", k=3)
 
@@ -26,8 +28,8 @@ def test_search_notes_delegates_to_search_module(monkeypatch):
 
 
 def test_search_notes_returns_nothing_when_gate_says_no(monkeypatch):
-    monkeypatch.setattr(tools, "_search_notes", lambda project_id, query, k: [{"text": "x"}])
-    monkeypatch.setattr(tools, "can_answer", lambda query, chunks, question=None: False)
+    monkeypatch.setattr(tools, "_search_notes", lambda project_id, query, k, trace=None: [{"text": "x"}])
+    monkeypatch.setattr(tools, "can_answer", lambda query, chunks, question=None, **_: False)
 
     assert tools.search_notes("p1", "트리거란") == []
 
@@ -35,13 +37,13 @@ def test_search_notes_returns_nothing_when_gate_says_no(monkeypatch):
 def test_search_notes_retries_with_the_users_question_when_the_query_misses(monkeypatch):
     searched = []
 
-    def fake_search(project_id, query, k):
+    def fake_search(project_id, query, k, trace=None):
         searched.append(query)
         return [{"text": query}]
 
     monkeypatch.setattr(tools, "_search_notes", fake_search)
     monkeypatch.setattr(
-        tools, "can_answer", lambda query, chunks, question=None: query == "NULL이 뭐야?" and question is None
+        tools, "can_answer", lambda query, chunks, question=None, **_: query == "NULL이 뭐야?" and question is None
     )
 
     assert tools.search_notes("p1", "빈 문자열", _question="NULL이 뭐야?") == [{"text": "NULL이 뭐야?"}]
@@ -51,13 +53,13 @@ def test_search_notes_retries_with_the_users_question_when_the_query_misses(monk
 def test_search_notes_searches_again_with_expanded_terms_when_the_gate_says_no(monkeypatch):
     searched = []
 
-    def fake_search(project_id, query, k):
+    def fake_search(project_id, query, k, trace=None):
         searched.append(query)
         return [{"text": "회고" if "스프린트 회고" in query else "x"}]
 
     monkeypatch.setattr(tools, "_search_notes", fake_search)
-    monkeypatch.setattr(tools, "expand_query", lambda question: ["스프린트 회고", "KPT"])
-    monkeypatch.setattr(tools, "can_answer", lambda query, chunks, question=None: chunks[0]["text"] == "회고")
+    monkeypatch.setattr(tools, "expand_query", lambda question, trace=None: ["스프린트 회고", "KPT"])
+    monkeypatch.setattr(tools, "can_answer", lambda query, chunks, question=None, **_: chunks[0]["text"] == "회고")
 
     results = tools.search_notes("p1", "키워드", _question="한 주기 끝나고 되짚는 모임은?")
 
@@ -66,35 +68,35 @@ def test_search_notes_searches_again_with_expanded_terms_when_the_gate_says_no(m
 
 
 def test_search_notes_stays_empty_when_expanded_search_still_fails_the_gate(monkeypatch):
-    monkeypatch.setattr(tools, "_search_notes", lambda project_id, query, k: [{"text": "x"}])
-    monkeypatch.setattr(tools, "expand_query", lambda question: ["용어"])
-    monkeypatch.setattr(tools, "can_answer", lambda query, chunks, question=None: False)
+    monkeypatch.setattr(tools, "_search_notes", lambda project_id, query, k, trace=None: [{"text": "x"}])
+    monkeypatch.setattr(tools, "expand_query", lambda question, trace=None: ["용어"])
+    monkeypatch.setattr(tools, "can_answer", lambda query, chunks, question=None, **_: False)
 
     assert tools.search_notes("p1", "트리거란") == []
 
 
 def test_search_notes_does_not_expand_when_turned_off(monkeypatch):
-    def boom(question):
+    def boom(question, trace=None):
         raise AssertionError("expand_query should not run")
 
-    monkeypatch.setattr(tools, "_search_notes", lambda project_id, query, k: [{"text": "x"}])
+    monkeypatch.setattr(tools, "_search_notes", lambda project_id, query, k, trace=None: [{"text": "x"}])
     monkeypatch.setattr(tools, "expand_query", boom)
-    monkeypatch.setattr(tools, "can_answer", lambda query, chunks, question=None: False)
+    monkeypatch.setattr(tools, "can_answer", lambda query, chunks, question=None, **_: False)
     monkeypatch.setattr(tools.settings, "query_expansion", False)
 
     assert tools.search_notes("p1", "트리거란") == []
 
 
 def test_search_notes_skips_gate_when_disabled(monkeypatch):
-    monkeypatch.setattr(tools, "_search_notes", lambda project_id, query, k: [{"text": "x"}])
-    monkeypatch.setattr(tools, "can_answer", lambda query, chunks, question=None: False)
+    monkeypatch.setattr(tools, "_search_notes", lambda project_id, query, k, trace=None: [{"text": "x"}])
+    monkeypatch.setattr(tools, "can_answer", lambda query, chunks, question=None, **_: False)
     monkeypatch.setattr(tools.settings, "answer_gate", False)
 
     assert tools.search_notes("p1", "트리거란") == [{"text": "x"}]
 
 
 def test_generate_quiz_returns_error_when_no_notes_found(monkeypatch):
-    monkeypatch.setattr(tools, "_search_notes", lambda project_id, topic, k: [])
+    monkeypatch.setattr(tools, "_search_notes", lambda project_id, topic, k, trace=None: [])
 
     result = tools.generate_quiz("p1", "확산 모델")
 
@@ -104,7 +106,7 @@ def test_generate_quiz_returns_error_when_no_notes_found(monkeypatch):
 
 def test_generate_quiz_builds_prompt_from_retrieved_chunks_and_parses_json(monkeypatch, fake_openai_factory):
     monkeypatch.setattr(
-        tools, "_search_notes", lambda project_id, topic, k: [{"text": "FAISS는 벡터 검색 라이브러리"}]
+        tools, "_search_notes", lambda project_id, topic, k, trace=None: [{"text": "FAISS는 벡터 검색 라이브러리"}]
     )
     quiz = {
         "question": "FAISS는 무엇인가?",
@@ -164,7 +166,7 @@ def test_build_tool_functions_binds_project_id_so_the_model_never_supplies_it(mo
 
 
 def test_generate_quiz_rejects_malformed_quiz(monkeypatch, fake_openai_factory):
-    monkeypatch.setattr(tools, "_search_notes", lambda project_id, topic, k: [{"text": "x"}])
+    monkeypatch.setattr(tools, "_search_notes", lambda project_id, topic, k, trace=None: [{"text": "x"}])
     bad = {"question": "Q", "choices": ["a", "b"], "answer_index": 5, "explanation": ""}
     fake_client = fake_openai_factory()
     fake_client.chat.completions._responses = [

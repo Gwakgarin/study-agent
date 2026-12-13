@@ -4,13 +4,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server
-from src import auth, projects, quizzes, sessions, tracker, usage
+from src import auth, projects, quizzes, reqlog, sessions, tracker, usage
 
 
 @pytest.fixture(autouse=True)
 def isolated_db(tmp_path, monkeypatch):
     db_path = tmp_path / "study-agent.db"
-    for module in (sessions, projects, auth, usage, quizzes, tracker):
+    for module in (sessions, projects, auth, usage, quizzes, tracker, reqlog):
         monkeypatch.setattr(module, "DB_PATH", db_path)
     monkeypatch.setattr(projects, "PROJECTS_ROOT", tmp_path / "projects")
 
@@ -29,7 +29,7 @@ def p1(client):
 
 
 def _stub_run_turn(monkeypatch, reply="stub reply"):
-    def fake_run_turn(messages, project_id):
+    def fake_run_turn(messages, project_id, trace=None):
         messages.append({"role": "assistant", "content": reply})
         return messages
 
@@ -94,7 +94,7 @@ def test_chat_history_persists_across_separate_requests(client, p1, monkeypatch)
     """Regression test: history used to live only in an in-memory dict, lost on restart."""
     replies = iter(["first reply", "second reply"])
 
-    def fake_run_turn(messages, project_id):
+    def fake_run_turn(messages, project_id, trace=None):
         messages.append({"role": "assistant", "content": next(replies)})
         return messages
 
@@ -244,7 +244,7 @@ def _openai_error(kind):
     [("timeout", 504), ("rate_limit", 429), ("connection", 503), ("auth", 500), ("server", 502)],
 )
 def test_chat_maps_openai_failures_to_clear_errors(client, p1, monkeypatch, kind, expected_status):
-    def failing_run_turn(messages, project_id):
+    def failing_run_turn(messages, project_id, trace=None):
         raise _openai_error(kind)
 
     monkeypatch.setattr(server, "run_turn", failing_run_turn)
@@ -262,7 +262,7 @@ def test_failed_chat_leaves_saved_session_unchanged(client, p1, monkeypatch):
     client.post("/api/chat", json={"session_id": session_id, "project_id": p1, "message": "first"})
     before = sessions.load_session(session_id)
 
-    def failing_run_turn(messages, project_id):
+    def failing_run_turn(messages, project_id, trace=None):
         raise _openai_error("timeout")
 
     monkeypatch.setattr(server, "run_turn", failing_run_turn)
@@ -273,7 +273,7 @@ def test_failed_chat_leaves_saved_session_unchanged(client, p1, monkeypatch):
 
 
 def test_chat_returns_502_when_tool_loop_never_finishes(client, p1, monkeypatch):
-    def looping_run_turn(messages, project_id):
+    def looping_run_turn(messages, project_id, trace=None):
         raise server.ToolLoopError("no final answer")
 
     monkeypatch.setattr(server, "run_turn", looping_run_turn)

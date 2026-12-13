@@ -4,13 +4,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server
-from src import agent, auth, projects, quizzes, sessions, tracker, usage
+from src import agent, auth, projects, quizzes, reqlog, sessions, tracker, usage
 from tests.conftest import FakeOpenAI, make_stream
 
 
 def _run(messages, fake_client, tools, monkeypatch):
     monkeypatch.setattr(agent, "get_client", lambda: fake_client)
-    monkeypatch.setattr(agent, "build_tool_functions", lambda project_id, question=None: tools)
+    monkeypatch.setattr(agent, "build_tool_functions", lambda project_id, question=None, trace=None: tools)
     return list(agent.run_turn_stream(messages, "p1"))
 
 
@@ -60,7 +60,7 @@ def test_stream_stops_runaway_tool_loop(monkeypatch):
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     db_path = tmp_path / "study-agent.db"
-    for module in (sessions, projects, auth, usage, quizzes, tracker):
+    for module in (sessions, projects, auth, usage, quizzes, tracker, reqlog):
         monkeypatch.setattr(module, "DB_PATH", db_path)
     monkeypatch.setattr(projects, "PROJECTS_ROOT", tmp_path / "projects")
     c = TestClient(server.app)
@@ -79,7 +79,7 @@ def _body(client):
 
 
 def test_stream_endpoint_sends_events_and_saves_session(client, monkeypatch):
-    def fake_stream(messages, project_id):
+    def fake_stream(messages, project_id, trace=None):
         yield "status", "노트를 찾고 있어요"
         yield "delta", "답"
         messages.append({"role": "assistant", "content": "답"})
@@ -97,7 +97,7 @@ def test_stream_endpoint_sends_events_and_saves_session(client, monkeypatch):
 
 
 def test_stream_error_is_an_event_and_nothing_is_saved(client, monkeypatch):
-    def failing(messages, project_id):
+    def failing(messages, project_id, trace=None):
         yield "delta", "반쯤"
         raise server.ToolLoopError("loop")
 

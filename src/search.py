@@ -8,6 +8,7 @@ import numpy as np
 from src.hybrid import BM25, fuse
 from src.ingest import EMBEDDING_MODEL, embedding_text, get_client
 from src.projects import index_dir
+from src.reqlog import chunk_id
 
 _cache: dict[str, tuple] = {}
 _bm25_cache: dict[str, tuple] = {}
@@ -45,10 +46,12 @@ def _load_index(project_id: str):
     return _cache[project_id]
 
 
-def search_notes(project_id: str, query: str, k: int = 5) -> list[dict]:
+def search_notes(project_id: str, query: str, k: int = 5, trace=None) -> list[dict]:
     index, metadata = _load_index(project_id)
 
     response = get_client().embeddings.create(model=EMBEDDING_MODEL, input=[query])
+    if trace is not None:
+        trace.add_usage("embedding", EMBEDDING_MODEL, getattr(response, "usage", None))
     vector = np.array([response.data[0].embedding], dtype="float32")
     faiss.normalize_L2(vector)
 
@@ -56,7 +59,7 @@ def search_notes(project_id: str, query: str, k: int = 5) -> list[dict]:
     dense_ranking = [int(i) for i in dense[0] if i != -1]
     fused = fuse(dense_ranking, _bm25(project_id, metadata).rank(query, POOL), k)[:k]
 
-    results = []
+    results, logged = [], []
     for idx in fused:
         entry = metadata[idx]
         results.append(
@@ -68,4 +71,8 @@ def search_notes(project_id: str, query: str, k: int = 5) -> list[dict]:
                 "score": float(index.reconstruct(idx) @ vector[0]),
             }
         )
+        # The id goes to the request log only; the model sees the same fields as before.
+        logged.append({"id": chunk_id(entry["source"], idx, entry["text"]), "score": round(results[-1]["score"], 4)})
+    if trace is not None:
+        trace.add_search(query, logged)
     return results

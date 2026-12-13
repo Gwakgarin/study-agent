@@ -1,11 +1,15 @@
-import { useEffect, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import Logo from "../components/Logo.jsx";
-import { useUser } from "../components/RequireAuth.jsx";
-import { AuthRequiredError, createProject, createSampleProject, fetchProjects, logout } from "../api.js";
+import ConsentNotice from "../components/ConsentNotice";
+import Logo from "../components/Logo";
+import { useUser } from "../components/RequireAuth";
+import { AuthRequiredError, createProject, createSampleProject, fetchProjects, logout } from "../api";
+import type { ProjectSummary } from "../types";
 
-function ProjectCard({ project }) {
+function ProjectCard({ project }: { project: ProjectSummary }) {
   const practised = project.attempts > 0;
+  // accuracy is null only when nothing was answered yet.
+  const accuracy = project.accuracy ?? 0;
   return (
     <Link to={`/app/${project.id}`} className="project-card">
       <div className="project-card-top">
@@ -23,12 +27,12 @@ function ProjectCard({ project }) {
         </div>
         <div>
           <dt>정답률</dt>
-          <dd>{practised ? `${Math.round(project.accuracy * 100)}%` : "-"}</dd>
+          <dd>{practised ? `${Math.round(accuracy * 100)}%` : "-"}</dd>
         </div>
       </dl>
       {practised && (
         <div className="accuracy-track" aria-hidden="true">
-          <div className="accuracy-fill" style={{ width: `${project.accuracy * 100}%` }} />
+          <div className="accuracy-fill" style={{ width: `${accuracy * 100}%` }} />
         </div>
       )}
     </Link>
@@ -38,11 +42,11 @@ function ProjectCard({ project }) {
 export default function Projects() {
   const navigate = useNavigate();
   const user = useUser();
-  const [projects, setProjects] = useState(null);
+  const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
   const [preparingSample, setPreparingSample] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     fetchProjects()
@@ -50,7 +54,7 @@ export default function Projects() {
       .catch(() => setProjects([]));
   }, []);
 
-  async function handleCreate(e) {
+  async function handleCreate(e: FormEvent) {
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed || creating) return;
@@ -81,7 +85,7 @@ export default function Projects() {
         navigate("/login", { replace: true });
         return;
       }
-      setError(err.message || "샘플 과목을 만들지 못했어요.");
+      setError((err as Error).message || "샘플 과목을 만들지 못했어요.");
     } finally {
       setPreparingSample(false);
     }
@@ -127,6 +131,7 @@ export default function Projects() {
           </button>
         </form>
         {error && <div className="error-banner">{error}</div>}
+        {user.is_guest && <ConsentNotice />}
 
         {projects === null ? null : projects.length === 0 ? (
           <div className="sample-cta">

@@ -1,4 +1,4 @@
-export function LogoMark({ size }) {
+export function LogoMark({ size }: { size: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 100 100" className="logo-mark" aria-hidden="true">
       <path
@@ -19,7 +19,7 @@ export function LogoMark({ size }) {
   );
 }
 
-export default function Logo({ size = 28 }) {
+export default function Logo({ size = 28 }: { size?: number }) {
   return (
     <span className="logo" style={{ fontSize: size }}>
       <LogoMark size={Math.round(size * 0.95)} />

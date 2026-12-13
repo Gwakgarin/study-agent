@@ -4,6 +4,7 @@ import json
 
 from src.config import settings
 from src.ingest import get_client
+from src.models import chat_options
 from src.refusal import HOLD_CHARS, clip_refusal, first_sentence_end
 from src.tools import TOOL_SCHEMAS, build_tool_functions
 
@@ -11,6 +12,7 @@ CHAT_MODEL = settings.chat_model
 
 SYSTEM_PROMPT = (
     "당신은 사용자의 공부 노트로만 답하는 학습 에이전트입니다.\n"
+    "답변은 항상 존댓말(~해요, ~합니다)로 쓰고 반말은 쓰지 마세요.\n"
     "질문에 답하기 전에는 반드시 search_notes로 노트를 먼저 검색하세요.\n"
     "검색 결과에 질문과 관련된 문장이 하나라도 있으면 그 문장을 근거로 답하세요. "
     "노트의 표현과 사전 지식이 다르면 노트를 따르세요.\n"
@@ -62,10 +64,10 @@ def _last_user_text(messages: list[dict]) -> str | None:
     return None
 
 
-def run_turn(messages: list[dict], project_id: str) -> list[dict]:
+def run_turn(messages: list[dict], project_id: str, trace=None) -> list[dict]:
     """Run one assistant turn, including any tool calls, appending to messages."""
     client = get_client()
-    tool_functions = build_tool_functions(project_id, _last_user_text(messages))
+    tool_functions = build_tool_functions(project_id, _last_user_text(messages), trace)
 
     for round_no in range(settings.max_tool_rounds):
         response = client.chat.completions.create(
@@ -73,7 +75,10 @@ def run_turn(messages: list[dict], project_id: str) -> list[dict]:
             messages=messages,
             tools=TOOL_SCHEMAS,
             tool_choice=_tool_choice(round_no),
+            **chat_options(CHAT_MODEL),
         )
+        if trace is not None:
+            trace.add_usage("chat", CHAT_MODEL, getattr(response, "usage", None))
         message = response.choices[0].message
         messages.append(message.model_dump(exclude_none=True))
 
@@ -104,11 +109,11 @@ TOOL_STATUS = {
 }
 
 
-def run_turn_stream(messages: list[dict], project_id: str):
+def run_turn_stream(messages: list[dict], project_id: str, trace=None):
     """Same loop as run_turn, but yields ("status", text) while tools run and
     ("delta", text) as the final answer is generated. messages is updated in place."""
     client = get_client()
-    tool_functions = build_tool_functions(project_id, _last_user_text(messages))
+    tool_functions = build_tool_functions(project_id, _last_user_text(messages), trace)
 
     for round_no in range(settings.max_tool_rounds):
         stream = client.chat.completions.create(
@@ -116,14 +121,20 @@ def run_turn_stream(messages: list[dict], project_id: str):
             messages=messages,
             tools=TOOL_SCHEMAS,
             tool_choice=_tool_choice(round_no),
+            **chat_options(CHAT_MODEL),
             stream=True,
+            # Adds one last chunk with token counts and no choices.
+            stream_options={"include_usage": True},
         )
+        usage = None
         content = []
         calls: dict[int, dict] = {}
         # The first sentence is held back until we know whether it is a refusal; if it
         # is, only the clipped refusal is shown (see src/refusal.py).
         held, decided = "", None
         for chunk in stream:
+            if getattr(chunk, "usage", None) is not None:
+                usage = chunk.usage
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta
@@ -148,6 +159,8 @@ def run_turn_stream(messages: list[dict], project_id: str):
                 if piece.function and piece.function.arguments:
                     call["arguments"] += piece.function.arguments
 
+        if trace is not None:
+            trace.add_usage("chat", CHAT_MODEL, usage)
         if not calls:
             full = "".join(content)
             clipped = clip_refusal(full) if decided != "pass" else None

@@ -2,13 +2,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server
-from src import auth, projects, quizzes, sessions, tracker, usage
+from src import auth, projects, quizzes, reqlog, sessions, tracker, usage
 
 
 @pytest.fixture(autouse=True)
 def isolated_db(tmp_path, monkeypatch):
     db_path = tmp_path / "study-agent.db"
-    for module in (sessions, projects, auth, usage, quizzes, tracker):
+    for module in (sessions, projects, auth, usage, quizzes, tracker, reqlog):
         monkeypatch.setattr(module, "DB_PATH", db_path)
     monkeypatch.setattr(projects, "PROJECTS_ROOT", tmp_path / "projects")
 
@@ -121,7 +121,7 @@ def test_users_never_see_each_others_projects():
 
 
 def test_session_cannot_be_reused_under_another_project(monkeypatch):
-    monkeypatch.setattr(server, "run_turn", lambda messages, project_id: messages)
+    monkeypatch.setattr(server, "run_turn", lambda messages, project_id, trace=None: messages)
     client = TestClient(server.app)
     _signup(client)
     first = client.post("/api/projects", json={"name": "A"}).json()["id"]
@@ -136,7 +136,7 @@ def test_session_cannot_be_reused_under_another_project(monkeypatch):
 def test_chat_is_rate_limited_per_user(monkeypatch):
     monkeypatch.setattr(server.settings, "chat_limit_per_hour", 2)
 
-    def reply(messages, project_id):
+    def reply(messages, project_id, trace=None):
         messages.append({"role": "assistant", "content": "ok"})
         return messages
 

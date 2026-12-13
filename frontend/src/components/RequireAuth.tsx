@@ -1,9 +1,22 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { Navigate, useLocation } from "react-router-dom";
-import { fetchMe, startGuest } from "../api.js";
-import SaveProgress from "./SaveProgress.jsx";
+import { fetchMe, startGuest } from "../api";
+import SaveProgress from "./SaveProgress";
+import type { ApiError } from "../api";
+import type { User } from "../types";
 
-const UserContext = createContext(null);
+interface UserContextValue {
+  user: User;
+  openSave: () => void;
+}
+
+type AuthState =
+  | { status: "loading"; user: null; notice: null }
+  | { status: "in"; user: User }
+  | { status: "out"; user: null; notice: string };
+
+// Only read below <RequireAuth>, which always provides a value.
+const UserContext = createContext<UserContextValue>(null!);
 
 export function useUser() {
   return useContext(UserContext).user;
@@ -14,9 +27,9 @@ export function useSaveProgress() {
   return useContext(UserContext).openSave;
 }
 
-export default function RequireAuth({ children }) {
+export default function RequireAuth({ children }: { children: ReactNode }) {
   const location = useLocation();
-  const [state, setState] = useState({ status: "loading", user: null, notice: null });
+  const [state, setState] = useState<AuthState>({ status: "loading", user: null, notice: null });
   const [saveOpen, setSaveOpen] = useState(false);
 
   useEffect(() => {
@@ -26,7 +39,7 @@ export default function RequireAuth({ children }) {
       .then((user) => setState({ status: "in", user }))
       // Explain on the login page why the guest start failed: the daily limit says so itself,
       // anything else (server error, blocked cookies, offline) gets a general line.
-      .catch((err) =>
+      .catch((err: ApiError) =>
         setState({
           status: "out",
           user: null,
@@ -40,7 +53,7 @@ export default function RequireAuth({ children }) {
     return <Navigate to="/login" replace state={{ from: location.pathname, notice: state.notice }} />;
   }
 
-  const value = { user: state.user, openSave: () => setSaveOpen(true) };
+  const value: UserContextValue = { user: state.user, openSave: () => setSaveOpen(true) };
   return (
     <UserContext.Provider value={value}>
       {state.user.is_guest && <GuestBar onSave={value.openSave} />}
@@ -58,7 +71,7 @@ export default function RequireAuth({ children }) {
   );
 }
 
-function GuestBar({ onSave }) {
+function GuestBar({ onSave }: { onSave: () => void }) {
   return (
     <div className="guest-bar" role="status">
       <span>게스트로 둘러보는 중이에요. 기록을 저장하면 다른 기기에서도 이어서 복습할 수 있어요.</span>

@@ -24,7 +24,9 @@
 |:---:|:---:|:---:|:---:|
 | **97.6%** | **97.6%** | **100%** | **1.2%** |
 
-SQLD 노트 6개 · 질문 102개 · 에이전트 `gpt-4o-mini` · 채점 `gpt-4o` · 2회 실행
+SQLD 노트 6개 · 질문 102개 · 에이전트 `gpt-4o-mini` · 채점 `gpt-4o` · 2회 실행 (11월 측정, mini 기준)
+
+현재 기본 모델 `gpt-6-luna`로 같은 평가셋을 돌린 결과: 답할 수 있는 82문항 × 2회에서 정확도 100%, 100%, 노트 밖 20문항 거절 40/40 (채점 `gpt-4o` 고정, 채점 오류 1문항만 고쳐 다시 채점한 값, 같은 조건의 `gpt-4o-mini`는 100%, 96.3%). 조건과 한계는 [luna 교체 평가](docs/luna-evaluation.md)에 있습니다.
 
 ## 소개
 
@@ -75,7 +77,7 @@ flowchart LR
 - 노트 밖 질문 거절 100%, 늘어난 잘못된 거절은 재검색 기준을 사용자 질문으로 바꿔 7.3% → 3.7%
 - 이후 개선: 정확도 97.6%, 잘못된 거절 1.2% ([다른 과목으로 검증](#다른-과목으로-검증))
 
-| 버전 (102문항, 2회 실행, `gpt-4o` 채점) | 정확도 | 노트 밖 질문 거절률 | 잘못된 거절 | 첫 글자 p50 |
+| 버전 (102문항, 2회 실행, 에이전트 `gpt-4o-mini`, `gpt-4o` 채점) | 정확도 | 노트 밖 질문 거절률 | 잘못된 거절 | 첫 글자 p50 |
 |---|---:|---:|---:|---:|
 | 확인 단계 없음 | 95.7% | 92.5% | 4.3% | 2.04초 |
 | 확인 단계 추가 | 91.5% | 100% | 7.3% | 2.65초 |
@@ -122,10 +124,10 @@ flowchart LR
 | 영역 | 기술 |
 |---|---|
 | Backend | Python 3.13 · FastAPI · SQLite |
-| LLM | OpenAI `gpt-4o-mini` (답변, 퀴즈, 답변 가능 여부 확인), 평가 채점 `gpt-4o` |
+| LLM | OpenAI `gpt-6-luna` (답변, 퀴즈, 답변 가능 여부 확인), 평가 채점 `gpt-4o` |
 | 검색 | FAISS + BM25 (RRF), 임베딩 `text-embedding-3-small` |
 | Frontend | React 18 · Vite |
-| 배포·품질 | Docker · Fly.io · Ruff · pytest 219개 · GitHub Actions |
+| 배포·품질 | Docker · Fly.io · Ruff · pytest 251개 · GitHub Actions |
 
 ## 실행
 
@@ -144,4 +146,5 @@ cd frontend && npm install && npm run dev
 
 - [구조와 데이터 모델](docs/architecture.md): 파일 구조, ER 다이어그램, API 목록
 - [실행과 배포](docs/deployment.md): Docker, Fly.io, 비용 제한 설정
+- [gpt-6-luna 교체 평가](docs/luna-evaluation.md): 조건, 결과표, 판정 기준, 채점 오류와 비용
 - [평가 기록과 UX 측정](docs/eval-history.md): 다른 과목 검증 과정, 처음 38문항 결과, 스트리밍 전후 측정, 품질 게이트 기준

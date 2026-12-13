@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import Logo from "../components/Logo.jsx";
-import { useSaveProgress, useUser } from "../components/RequireAuth.jsx";
-import Sidebar from "../components/Sidebar.jsx";
-import ChatWindow from "../components/ChatWindow.jsx";
+import Logo from "../components/Logo";
+import { useSaveProgress, useUser } from "../components/RequireAuth";
+import Sidebar from "../components/Sidebar";
+import ChatWindow from "../components/ChatWindow";
 import {
   AuthRequiredError,
   answerQuiz,
@@ -14,25 +14,27 @@ import {
   fetchWeakTopics,
   sendMessageStream,
   uploadNotes,
-} from "../api.js";
+} from "../api";
+import type { ChatMessage, Note, ReviewTopic, WeakTopic } from "../types";
 
 export default function ChatApp() {
   const user = useUser();
   const openSave = useSaveProgress();
   // Guests can try the sample but need a saved account before uploading their own notes.
   const uploadLocked = user.is_guest ? openSave : null;
-  const { projectId } = useParams();
+  // The route is /app/:projectId, so the id is always there.
+  const { projectId } = useParams() as { projectId: string };
   const navigate = useNavigate();
   const [projectName, setProjectName] = useState("");
-  const [sessionId, setSessionId] = useState(null);
-  const [messages, setMessages] = useState([]);
-  const [weakTopics, setWeakTopics] = useState([]);
-  const [reviewTopics, setReviewTopics] = useState([]);
-  const [notes, setNotes] = useState(null);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [weakTopics, setWeakTopics] = useState<WeakTopic[]>([]);
+  const [reviewTopics, setReviewTopics] = useState<ReviewTopic[]>([]);
+  const [notes, setNotes] = useState<Note[] | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [uploadError, setUploadError] = useState(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   function toLogin() {
@@ -76,25 +78,25 @@ export default function ChatApp() {
       .catch(() => setNotes([]));
   }
 
-  async function handleUpload(fileList) {
+  async function handleUpload(fileList: FileList) {
     setUploading(true);
     setUploadError(null);
     try {
       setNotes(await uploadNotes(projectId, fileList));
     } catch (err) {
       if (err instanceof AuthRequiredError) return toLogin();
-      setUploadError(err.message || "업로드에 실패했어요.");
+      setUploadError((err as Error).message || "업로드에 실패했어요.");
     } finally {
       setUploading(false);
     }
   }
 
   // Replace the in-progress assistant message (always the last one) as events arrive.
-  function updateLive(change) {
+  function updateLive(change: (live: ChatMessage) => Partial<ChatMessage>) {
     setMessages((prev) => [...prev.slice(0, -1), { ...prev[prev.length - 1], ...change(prev[prev.length - 1]) }]);
   }
 
-  async function handleSend(text) {
+  async function handleSend(text: string): Promise<boolean> {
     if (!sessionId || busy) return false;
     setError(null);
     setSidebarOpen(false);
@@ -120,16 +122,17 @@ export default function ChatApp() {
         toLogin();
         return false;
       }
-      setError(err.message || "응답을 가져오지 못했어요. 잠시 후 다시 보내주세요.");
+      setError((err as Error).message || "응답을 가져오지 못했어요. 잠시 후 다시 보내주세요.");
       return false;
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleAnswerQuiz(quizId, choice) {
+  async function handleAnswerQuiz(quizId: string, choice: number) {
     try {
-      const card = await answerQuiz(sessionId, projectId, quizId, choice);
+      // A quiz card only exists inside a loaded conversation, so the session is set.
+      const card = await answerQuiz(sessionId!, projectId, quizId, choice);
       setMessages((prev) => prev.map((m) => (m.quiz?.id === quizId ? { ...m, quiz: card } : m)));
       refreshProgress();
     } catch (err) {
