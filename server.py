@@ -7,6 +7,7 @@ import secrets
 import shutil
 import uuid
 import zipfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
@@ -30,7 +31,14 @@ from src.tracker import get_due_topics, get_weak_topics, project_stats, record_a
 
 ALLOWED_NOTE_EXTENSIONS = set(ingest.SUPPORTED_SUFFIXES)
 
-app = FastAPI(title="Study Agent API")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Fly stops the machine when idle, so a start is the closest thing to a daily run.
+    reqlog.purge_expired()
+    yield
+
+
+app = FastAPI(title="Study Agent API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

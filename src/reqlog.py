@@ -39,6 +39,7 @@ def get_connection() -> sqlite3.Connection:
             gate TEXT NOT NULL,
             llm_calls TEXT NOT NULL,
             input_tokens INTEGER NOT NULL,
+            cached_input_tokens INTEGER NOT NULL,
             output_tokens INTEGER NOT NULL,
             cost_usd REAL NOT NULL,
             latency_ms INTEGER NOT NULL,
@@ -95,11 +96,16 @@ class Trace:
         """Record one model call. usage is the SDK's usage object (or None when the response had none)."""
         input_tokens = getattr(usage, "prompt_tokens", 0) or 0
         output_tokens = getattr(usage, "completion_tokens", 0) or 0
+        # Part of input_tokens that OpenAI served from its prompt cache (billed cheaper). Cost
+        # below still prices them as normal input, so it stays an upper bound; this keeps the
+        # count so the real cost can be worked out later.
+        cached = getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0) or 0
         self.llm_calls.append(
             {
                 "kind": kind,
                 "model": model,
                 "input_tokens": input_tokens,
+                "cached_input_tokens": cached,
                 "output_tokens": output_tokens,
                 "cost_usd": cost_of(model, input_tokens, output_tokens),
                 "priced": model in settings.model_prices_per_million,
@@ -133,6 +139,7 @@ class Trace:
 
     def _write(self) -> None:
         input_tokens = sum(c["input_tokens"] for c in self.llm_calls)
+        cached_input_tokens = sum(c["cached_input_tokens"] for c in self.llm_calls)
         output_tokens = sum(c["output_tokens"] for c in self.llm_calls)
         cost = sum(c["cost_usd"] for c in self.llm_calls)
         now = _now()
@@ -142,9 +149,9 @@ class Trace:
                 """
                 INSERT INTO request_log (
                     created_at, user_hash, is_guest, project_id, session_id, endpoint, question,
-                    searches, gate, llm_calls, input_tokens, output_tokens, cost_usd,
-                    latency_ms, first_token_ms, status, error
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    searches, gate, llm_calls, input_tokens, cached_input_tokens, output_tokens,
+                    cost_usd, latency_ms, first_token_ms, status, error
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     now.isoformat(),
@@ -158,6 +165,7 @@ class Trace:
                     json.dumps(self.gate, ensure_ascii=False),
                     json.dumps(self.llm_calls, ensure_ascii=False),
                     input_tokens,
+                    cached_input_tokens,
                     output_tokens,
                     cost,
                     int((time.perf_counter() - self.started) * 1000),
@@ -166,9 +174,32 @@ class Trace:
                     self.error,
                 ),
             )
-            cutoff = now - timedelta(days=settings.request_log_retention_days)
-            conn.execute("DELETE FROM request_log WHERE created_at < ?", (cutoff.isoformat(),))
+            _purge(conn, now)
         conn.close()
+
+
+def _purge(conn: sqlite3.Connection, now: datetime) -> int:
+    cutoff = now - timedelta(days=settings.request_log_retention_days)
+    return conn.execute("DELETE FROM request_log WHERE created_at < ?", (cutoff.isoformat(),)).rowcount
+
+
+def purge_expired() -> int:
+    """Delete rows past the retention period. Runs at server start and on every new row,
+    so old rows go even on a day nobody chats once the server wakes up."""
+    conn = get_connection()
+    with conn:
+        removed = _purge(conn, _now())
+    conn.close()
+    return removed
+
+
+def delete_user(user_id: str) -> int:
+    """Delete every logged request of one account, for a deletion request."""
+    conn = get_connection()
+    with conn:
+        removed = conn.execute("DELETE FROM request_log WHERE user_hash = ?", (hash_user(user_id),)).rowcount
+    conn.close()
+    return removed
 
 
 def _day_ago() -> str:
@@ -194,3 +225,18 @@ def cost_today() -> float:
     ).fetchone()[0]
     conn.close()
     return float(total)
+
+
+if __name__ == "__main__":
+    import sys
+
+    from src import auth
+
+    if len(sys.argv) != 3 or sys.argv[1] != "delete":
+        raise SystemExit("Usage: python -m src.reqlog delete <username>")
+    conn = auth.get_connection()
+    row = conn.execute("SELECT id FROM users WHERE username = ?", (sys.argv[2],)).fetchone()
+    conn.close()
+    if row is None:
+        raise SystemExit(f"No user named {sys.argv[2]}")
+    print(f"Deleted {delete_user(row[0])} logged request(s) of {sys.argv[2]}.")

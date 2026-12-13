@@ -169,6 +169,7 @@ def test_stream_records_usage_from_the_final_chunk(monkeypatch):
             "kind": "chat",
             "model": agent.CHAT_MODEL,
             "input_tokens": 300,
+            "cached_input_tokens": 0,
             "output_tokens": 20,
             "cost_usd": reqlog.cost_of(agent.CHAT_MODEL, 300, 20),
             "priced": True,
@@ -211,3 +212,49 @@ def test_search_logs_chunk_ids_without_changing_what_the_model_sees(monkeypatch,
     assert trace.searches[0]["chunks"][0] == {"id": reqlog.chunk_id("a.md", 2, "조각 2"), "score": 1.0}
     assert trace.searches[0]["chunks"][0]["id"].startswith("a.md#2:")
     assert trace.llm_calls[0]["kind"] == "embedding"
+
+
+def test_cached_input_tokens_are_kept_apart(client, monkeypatch):
+    def reply(messages, project_id, trace=None):
+        usage = SimpleNamespace(
+            prompt_tokens=2000, completion_tokens=10, prompt_tokens_details=SimpleNamespace(cached_tokens=1536)
+        )
+        trace.add_usage("chat", "gpt-4o-mini", usage)
+        return messages
+
+    monkeypatch.setattr(server, "run_turn", reply)
+
+    client.post("/api/chat", json=_body(client))
+
+    [row] = _rows()
+    assert row["input_tokens"] == 2000 and row["cached_input_tokens"] == 1536
+    # Still priced as full input: an upper bound for the spending cap.
+    assert row["cost_usd"] == pytest.approx((2000 * 0.15 + 10 * 0.60) / 1_000_000)
+
+
+def test_server_start_removes_expired_rows(client, monkeypatch):
+    monkeypatch.setattr(server, "run_turn", lambda messages, project_id, trace=None: messages)
+    client.post("/api/chat", json=_body(client))
+    conn = sqlite3.connect(reqlog.DB_PATH)
+    with conn:
+        conn.execute("UPDATE request_log SET created_at = '2000-01-01T00:00:00+00:00'")
+    conn.close()
+
+    with TestClient(server.app):  # runs the startup hook
+        pass
+
+    assert _rows() == []
+
+
+def test_delete_user_removes_only_that_account(client, monkeypatch):
+    monkeypatch.setattr(server, "run_turn", lambda messages, project_id, trace=None: messages)
+    client.post("/api/chat", json=_body(client))
+    other = TestClient(server.app)
+    other.post("/api/auth/signup", json={"username": "bob", "password": "password1"})
+    other.post("/api/chat", json=_body(other))
+    alice = client.get("/api/auth/me").json()["id"]
+
+    assert reqlog.delete_user(alice) == 1
+
+    [row] = _rows()
+    assert row["user_hash"] == reqlog.hash_user(other.get("/api/auth/me").json()["id"])

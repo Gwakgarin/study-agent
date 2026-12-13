@@ -54,8 +54,9 @@ class Settings(BaseSettings):
     guest_limit_per_ip_per_day: int = 5
     # Rolling 24-hour caps on top of the hourly ones. The cost cap is for every user together:
     # once chat requests logged in the last 24 hours reach it, chat stops until older ones age out.
-    chat_limit_per_day: int = 100
-    guest_chat_limit_per_day: int = 20
+    # 50 covers a study session; at 100 one long conversation could use up the shared $1 alone.
+    chat_limit_per_day: int = 50
+    guest_chat_limit_per_day: int = 10
     daily_cost_limit_usd: float = 1.0
     # Each chat request is kept in request_log (question, search results, gate, tokens, cost) this long.
     request_log_retention_days: int = 90
