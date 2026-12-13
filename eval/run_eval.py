@@ -13,9 +13,11 @@ answer is not in the notes check that the agent says it doesn't know.
 """
 
 import argparse
+import atexit
 import hashlib
 import json
 import os
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -196,10 +198,14 @@ def _retrieved_context(messages: list[dict]) -> str:
     return "\n---\n".join(parts) or "(검색 결과 없음)"
 
 
-def judge(question: dict, context: str, answer: str, model: str) -> dict:
+def judge(question: dict, context: str, answer: str, model: str, usage: list | None = None) -> dict:
+    """Grade one answer. usage, when given, gets this call's token counts appended (a Trace.add_usage-like record)."""
+    # The reference goes in as plain text. Quoting it with json.dumps made gpt-4o mark a correct
+    # "MERGE" answer wrong every time (p23); a missing answer stays the word null, as the prompt says.
+    reference = question["answer"] if question["answer"] is not None else "null"
     prompt = JUDGE_PROMPT.format(
         question=question["question"],
-        reference=json.dumps(question["answer"], ensure_ascii=False),
+        reference=reference,
         context=context,
         answer=answer,
     )
@@ -209,6 +215,10 @@ def judge(question: dict, context: str, answer: str, model: str) -> dict:
         response_format={"type": "json_object"},
         **deterministic(model),
     )
+    if usage is not None:
+        trace = reqlog.Trace("eval", False, EVAL_PROJECT_ID, "eval", "eval", "judge")
+        trace.add_usage("judge", model, getattr(response, "usage", None))
+        usage.extend(trace.llm_calls)
     return json.loads(response.choices[0].message.content)
 
 
@@ -244,9 +254,13 @@ def evaluate_answers(
         latency = time.perf_counter() - started
         answer = messages[-1].get("content") or ""
         context = _retrieved_context(messages)
-        grade = judge(q, context, answer, judge_model)
+        judge_usage: list = []
+        grade = judge(q, context, answer, judge_model, judge_usage)
         # The agent's own model grading the same answer: kept to show how much it flatters itself.
-        self_grade = judge(q, context, answer, settings.chat_model) if judge_model != settings.chat_model else grade
+        if judge_model != settings.chat_model:
+            self_grade = judge(q, context, answer, settings.chat_model, judge_usage)
+        else:
+            self_grade = grade
         searched = any(
             call["function"]["name"] == "search_notes"
             for m in messages
@@ -268,6 +282,10 @@ def evaluate_answers(
                 "output_tokens": sum(c["output_tokens"] for c in trace.llm_calls),
                 "model_calls": len([c for c in trace.llm_calls if c["kind"] != "embedding"]),
                 "gate": trace.gate,
+                # Judge calls cost most of a run, so their tokens and price are kept per question.
+                "judge_input_tokens": sum(c["input_tokens"] for c in judge_usage),
+                "judge_output_tokens": sum(c["output_tokens"] for c in judge_usage),
+                "judge_cost_usd": sum(c["cost_usd"] for c in judge_usage),
                 "self_grade": self_grade,
                 **grade,
             }
@@ -304,6 +322,11 @@ def evaluate_answers(
         "first_token_p90_s": tokens[int(len(tokens) * 0.9)],
         "agent_cost_usd": round(sum(r["cost_usd"] for r in rows), 4),
         "agent_cost_per_question_usd": round(sum(r["cost_usd"] for r in rows) / len(rows), 6),
+        "judge_cost_usd": round(sum(r["judge_cost_usd"] for r in rows), 4),
+        "judge_input_tokens_per_call": round(
+            sum(r["judge_input_tokens"] for r in rows) / (len(rows) * (1 if judge_model == settings.chat_model else 2))
+        ),
+        "total_cost_usd": round(sum(r["cost_usd"] + r["judge_cost_usd"] for r in rows), 4),
         "model_calls_per_question": round(sum(r["model_calls"] for r in rows) / len(rows), 2),
         # A gate error fails open, so a model the gate cannot call looks like a perfect pass rate.
         "gate_errors": sum(1 for r in rows for g in r["gate"] if g["error"] and g["error"] != "no search results"),
@@ -311,7 +334,38 @@ def evaluate_answers(
     }
 
 
+LOCK_PATH = RESULTS_DIR / ".run_eval.lock"
+
+
+def _release_lock(path: Path, owner: str) -> None:
+    try:
+        if path.read_text() == owner:
+            path.unlink()
+    except OSError:
+        pass  # already gone
+
+
+def acquire_lock(path: Path = LOCK_PATH) -> None:
+    """One evaluation at a time: a second run while the first is alive doubles the API bill and mixes
+    their timings. The lock holds the running process id; a lock left by a dead process is replaced."""
+    path.parent.mkdir(exist_ok=True)
+    if path.exists():
+        try:
+            pid = int(path.read_text().strip())
+            os.kill(pid, 0)
+        except (ValueError, ProcessLookupError):
+            pass  # unreadable or dead owner: stale lock
+        except PermissionError:
+            raise SystemExit(f"another evaluation is running (pid in {path}); wait for it to finish") from None
+        else:
+            raise SystemExit(f"another evaluation is running (pid {pid}, {path}); wait for it to finish")
+    path.write_text(str(os.getpid()))
+    atexit.register(_release_lock, path, str(os.getpid()))
+
+
 def main() -> None:
+    # Output goes to a log when redirected; line buffering keeps that log current while the run is alive.
+    sys.stdout.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--chunk-sizes", type=int, nargs="+", default=[300, 500, 800])
     parser.add_argument("--overlap", type=int, default=settings.chunk_overlap)
@@ -325,6 +379,7 @@ def main() -> None:
     parser.add_argument("--gate", action="store_true", help="exit with 1 if a metric misses eval/gates.json")
     parser.add_argument("--set", choices=SETS, default="sqld", help="question set: sqld (tuned on) or holdout")
     args = parser.parse_args()
+    acquire_lock()
     if args.ids and args.gate:
         parser.error("--gate needs the full question set; drop --ids")
     if args.gate and args.set != "sqld":
@@ -370,6 +425,8 @@ def main() -> None:
               f"false refusal {a['false_refusal_on_answerable']:.1%} | "
               f"search call rate {a['search_call_rate']:.1%} | p50 {a['latency_p50_s']}s | "
               f"first feedback p50 {a['first_feedback_p50_s']}s | first token p50 {a['first_token_p50_s']}s")
+        print(f"cost: agent ${a['agent_cost_usd']} + judge ${a['judge_cost_usd']} = ${a['total_cost_usd']} "
+              f"(judge {a['judge_input_tokens_per_call']} input tokens per call)")
 
     RESULTS_DIR.mkdir(exist_ok=True)
     suffix = "" if args.set == "sqld" else f"-{args.set}"
