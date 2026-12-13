@@ -1,10 +1,18 @@
-import { useEffect, useRef, useState } from "react";
-import ChatMessage from "./ChatMessage.jsx";
+import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from "react";
+import ChatMessage from "./ChatMessage";
+import type { ChatMessage as Message } from "../types";
+
+interface UploadProps {
+  onUpload: (files: FileList) => void;
+  /** Set for guests: opens the save dialog instead of a file picker. */
+  uploadLocked: (() => void) | null;
+  uploading: boolean;
+}
 
 const SUGGESTED_PROMPTS = ["이 노트 핵심만 요약해줘", "퀴즈 하나 내줘", "내가 자주 틀리는 개념이 뭐야?"];
 
-function Onboarding({ onUpload, uploadLocked, uploading }) {
-  function handleFiles(e) {
+function Onboarding({ onUpload, uploadLocked, uploading }: UploadProps) {
+  function handleFiles(e: ChangeEvent<HTMLInputElement>) {
     if (e.target.files?.length) onUpload(e.target.files);
     e.target.value = "";
   }
@@ -39,7 +47,7 @@ function Onboarding({ onUpload, uploadLocked, uploading }) {
   );
 }
 
-function Suggestions({ onPick }) {
+function Suggestions({ onPick }: { onPick: (text: string) => void }) {
   return (
     <div className="chat-empty">
       <div className="chat-empty-title">무엇부터 해볼까요?</div>
@@ -55,15 +63,33 @@ function Suggestions({ onPick }) {
   );
 }
 
-export default function ChatWindow({ messages, busy, onSend, onAnswerQuiz, hasNotes, onUpload, uploadLocked, uploading }) {
+interface Props extends UploadProps {
+  messages: Message[];
+  busy: boolean;
+  /** Resolves false when the message was not sent, so its text can be put back. */
+  onSend: (text: string) => Promise<boolean>;
+  onAnswerQuiz: (quizId: string, choice: number) => Promise<void>;
+  hasNotes: boolean;
+}
+
+export default function ChatWindow({
+  messages,
+  busy,
+  onSend,
+  onAnswerQuiz,
+  hasNotes,
+  onUpload,
+  uploadLocked,
+  uploading,
+}: Props) {
   const [input, setInput] = useState("");
-  const bottomRef = useRef(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages]);
 
-  async function handleSubmit(e) {
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const trimmed = input.trim();
     if (!trimmed || busy) return;

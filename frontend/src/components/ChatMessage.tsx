@@ -1,8 +1,14 @@
 import Markdown from "react-markdown";
-import QuizCard from "./QuizCard.jsx";
-import Sources from "./Sources.jsx";
+import QuizCard from "./QuizCard";
+import Sources from "./Sources";
+import type { ChatMessage as Message } from "../types";
 
-export default function ChatMessage({ message, onAnswerQuiz }) {
+interface Props {
+  message: Message;
+  onAnswerQuiz: (quizId: string, choice: number) => Promise<void>;
+}
+
+export default function ChatMessage({ message, onAnswerQuiz }: Props) {
   const { role, content, sources, quiz, status, streaming } = message;
   const isUser = role === "user";
   return (
@@ -25,7 +31,7 @@ export default function ChatMessage({ message, onAnswerQuiz }) {
               </div>
             )}
             {quiz && <QuizCard quiz={quiz} onAnswer={onAnswerQuiz} />}
-            {sources?.length > 0 && <Sources sources={sources} />}
+            {sources && sources.length > 0 && <Sources sources={sources} />}
           </>
         )}
       </div>

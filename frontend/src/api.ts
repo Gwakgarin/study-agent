@@ -1,80 +1,99 @@
-import { tap, track } from "./analytics.js";
+import { tap, track } from "./analytics";
+import type {
+  AuthConfig,
+  ChatMessage,
+  Note,
+  Project,
+  ProjectSummary,
+  Quiz,
+  ReviewTopic,
+  ServerEvent,
+  SessionResponse,
+  StreamEvent,
+  User,
+  WeakTopic,
+} from "./types";
 
 const BASE = "/api";
 
 export class AuthRequiredError extends Error {}
 
-async function failure(res, path) {
+/** A failed request, with the HTTP status so callers can tell a rate limit (429) from other errors. */
+export class ApiError extends Error {
+  status?: number;
+}
+
+async function failure(res: Response, path: string): Promise<Error> {
   const data = await res.json().catch(() => null);
   const message = data?.detail || `${path} failed: ${res.status}`;
   // A study request without a valid login cookie sends the user back to the login page.
   if (res.status === 401 && !path.startsWith("/auth/")) {
     return new AuthRequiredError(message);
   }
-  const error = new Error(message);
+  const error = new ApiError(message);
   error.status = res.status;
   return error;
 }
 
-async function request(path, options) {
+async function request<T>(path: string, options: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
     headers: { "Content-Type": "application/json" },
     ...options,
   });
   if (!res.ok) throw await failure(res, path);
-  return res.json();
+  return res.json() as Promise<T>;
 }
 
 export function fetchMe() {
-  return request("/auth/me", { method: "GET" });
+  return request<User>("/auth/me", { method: "GET" });
 }
 
 export function fetchAuthConfig() {
-  return request("/auth/config", { method: "GET" });
+  return request<AuthConfig>("/auth/config", { method: "GET" });
 }
 
-export function login(username, password) {
-  return request("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }).then(tap("login"));
+export function login(username: string, password: string) {
+  return request<User>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }).then(tap("login"));
 }
 
-export function signup(username, password, signupCode) {
-  return request("/auth/signup", {
+export function signup(username: string, password: string, signupCode: string) {
+  return request<User>("/auth/signup", {
     method: "POST",
     body: JSON.stringify({ username, password, signup_code: signupCode || null }),
   }).then(tap("sign_up", { method: "new" }));
 }
 
 export function startGuest() {
-  return request("/auth/guest", { method: "POST" }).then(tap("guest_start"));
+  return request<User>("/auth/guest", { method: "POST" }).then(tap("guest_start"));
 }
 
-export function saveGuest(username, password, signupCode) {
-  return request("/auth/upgrade", {
+export function saveGuest(username: string, password: string, signupCode: string) {
+  return request<User>("/auth/upgrade", {
     method: "POST",
     body: JSON.stringify({ username, password, signup_code: signupCode || null }),
   }).then(tap("sign_up", { method: "guest_upgrade" }));
 }
 
 export function logout() {
-  return request("/auth/logout", { method: "POST" });
+  return request<{ ok: boolean }>("/auth/logout", { method: "POST" });
 }
 
-export function createProject(name) {
-  return request("/projects", {
+export function createProject(name: string) {
+  return request<Project>("/projects", {
     method: "POST",
     body: JSON.stringify({ name }),
   }).then(tap("subject_create"));
 }
 
 export function fetchProjects() {
-  return request("/projects", { method: "GET" });
+  return request<ProjectSummary[]>("/projects", { method: "GET" });
 }
 
-function sessionKey(projectId) {
+function sessionKey(projectId: string) {
   return `recap:session:${projectId}`;
 }
 
-function rememberedSession(projectId) {
+function rememberedSession(projectId: string) {
   try {
     return localStorage.getItem(sessionKey(projectId));
   } catch {
@@ -82,7 +101,7 @@ function rememberedSession(projectId) {
   }
 }
 
-export function rememberSession(projectId, sessionId) {
+export function rememberSession(projectId: string, sessionId: string | null) {
   try {
     if (sessionId) localStorage.setItem(sessionKey(projectId), sessionId);
     else localStorage.removeItem(sessionKey(projectId));
@@ -91,8 +110,8 @@ export function rememberSession(projectId, sessionId) {
   }
 }
 
-export async function createSession(projectId, { fresh = false } = {}) {
-  const data = await request("/session", {
+export async function createSession(projectId: string, { fresh = false } = {}) {
+  const data = await request<SessionResponse>("/session", {
     method: "POST",
     body: JSON.stringify({ project_id: projectId, resume_session_id: fresh ? null : rememberedSession(projectId) }),
   });
@@ -100,29 +119,29 @@ export async function createSession(projectId, { fresh = false } = {}) {
   return data;
 }
 
-export function sendMessage(sessionId, projectId, message) {
-  return request("/chat", {
+export function sendMessage(sessionId: string, projectId: string, message: string) {
+  return request<{ messages: ChatMessage[] }>("/chat", {
     method: "POST",
     body: JSON.stringify({ session_id: sessionId, project_id: projectId, message }),
   });
 }
 
-export function resetConversation(sessionId, projectId) {
-  return request("/reset", {
+export function resetConversation(sessionId: string, projectId: string) {
+  return request<{ messages: ChatMessage[] }>("/reset", {
     method: "POST",
     body: JSON.stringify({ session_id: sessionId, project_id: projectId }),
   });
 }
 
-export function fetchWeakTopics(projectId) {
-  return request(`/weak-topics?project_id=${encodeURIComponent(projectId)}`, { method: "GET" });
+export function fetchWeakTopics(projectId: string) {
+  return request<WeakTopic[]>(`/weak-topics?project_id=${encodeURIComponent(projectId)}`, { method: "GET" });
 }
 
-export function fetchNotes(projectId) {
-  return request(`/notes?project_id=${encodeURIComponent(projectId)}`, { method: "GET" });
+export function fetchNotes(projectId: string) {
+  return request<Note[]>(`/notes?project_id=${encodeURIComponent(projectId)}`, { method: "GET" });
 }
 
-export async function uploadNotes(projectId, fileList) {
+export async function uploadNotes(projectId: string, fileList: FileList): Promise<Note[]> {
   const body = new FormData();
   body.append("project_id", projectId);
   for (const file of fileList) {
@@ -134,24 +153,29 @@ export async function uploadNotes(projectId, fileList) {
   return res.json();
 }
 
-export function answerQuiz(sessionId, projectId, quizId, choice) {
-  return request("/quiz/answer", {
+export function answerQuiz(sessionId: string, projectId: string, quizId: string, choice: number) {
+  return request<Quiz>("/quiz/answer", {
     method: "POST",
     body: JSON.stringify({ session_id: sessionId, project_id: projectId, quiz_id: quizId, choice }),
   }).then(tap("quiz_answer"));
 }
 
-export function fetchReview(projectId) {
-  return request(`/review?project_id=${encodeURIComponent(projectId)}`, { method: "GET" });
+export function fetchReview(projectId: string) {
+  return request<ReviewTopic[]>(`/review?project_id=${encodeURIComponent(projectId)}`, { method: "GET" });
 }
 
 export function createSampleProject() {
-  return request("/projects/sample", { method: "POST" }).then(tap("sample_subject_start"));
+  return request<Project>("/projects/sample", { method: "POST" }).then(tap("sample_subject_start"));
 }
 
 // Streams one chat turn. onEvent gets {type: "status"|"delta", text}; resolves with the
 // final screen messages, or throws with the server's message if the turn failed.
-export async function sendMessageStream(sessionId, projectId, message, onEvent) {
+export async function sendMessageStream(
+  sessionId: string,
+  projectId: string,
+  message: string,
+  onEvent: (event: StreamEvent) => void,
+): Promise<ChatMessage[]> {
   const res = await fetch(`${BASE}/chat/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -159,7 +183,7 @@ export async function sendMessageStream(sessionId, projectId, message, onEvent) 
   });
   if (!res.ok) throw await failure(res, "/chat/stream");
 
-  const reader = res.body.getReader();
+  const reader = res.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   for (;;) {
@@ -167,10 +191,10 @@ export async function sendMessageStream(sessionId, projectId, message, onEvent) 
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     const parts = buffer.split("\n\n");
-    buffer = parts.pop();
+    buffer = parts.pop() ?? "";
     for (const part of parts) {
       if (!part.startsWith("data: ")) continue;
-      const event = JSON.parse(part.slice(6));
+      const event = JSON.parse(part.slice(6)) as ServerEvent;
       if (event.type === "done") {
         track("question_send");
         return event.messages;

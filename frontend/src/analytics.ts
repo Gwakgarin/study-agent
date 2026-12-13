@@ -14,26 +14,27 @@ export function startAnalytics() {
   document.head.appendChild(script);
   window.dataLayer = window.dataLayer || [];
   window.gtag = function gtag() {
+    // gtag expects the arguments object itself, not an array copy.
     window.dataLayer.push(arguments);
   };
   window.gtag("js", new Date());
   window.gtag("config", GA_ID, { send_page_view: false });
 }
 
-export function track(name, params = {}) {
+export function track(name: string, params: Record<string, unknown> = {}) {
   if (!started) return;
   window.gtag("event", name, params);
 }
 
 // Subject ids differ per user, so every subject screen is reported as one page.
-export function trackPage(pathname) {
+export function trackPage(pathname: string) {
   const path = pathname.startsWith("/app/") ? "/app/subject" : pathname;
   track("page_view", { page_path: path, page_location: window.location.origin + path, page_title: document.title });
 }
 
 // Passes the value through, so a call can be tracked without changing what it returns.
-export function tap(name, params) {
-  return (value) => {
+export function tap(name: string, params?: Record<string, unknown>) {
+  return <T>(value: T): T => {
     track(name, params);
     return value;
   };

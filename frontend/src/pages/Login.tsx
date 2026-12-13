@@ -1,20 +1,22 @@
-import { useEffect, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import Logo from "../components/Logo.jsx";
-import { fetchAuthConfig, login, signup } from "../api.js";
+import Logo from "../components/Logo";
+import { fetchAuthConfig, login, signup } from "../api";
 
 export default function Login() {
   const navigate = useNavigate();
   const location = useLocation();
-  const notice = location.state?.notice;
-  const [mode, setMode] = useState(notice ? "signup" : "login");
+  // Set by RequireAuth and ChatApp when they send someone here.
+  const state = location.state as { notice?: string; from?: string } | null;
+  const notice = state?.notice;
+  const [mode, setMode] = useState<"login" | "signup">(notice ? "signup" : "login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
   const [signupCode, setSignupCode] = useState("");
   const [codeRequired, setCodeRequired] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     fetchAuthConfig()
@@ -26,13 +28,13 @@ export default function Login() {
   const tooShort = isSignup && password.length > 0 && password.length < 8;
   const mismatch = isSignup && passwordConfirm.length > 0 && password !== passwordConfirm;
 
-  function switchMode(next) {
+  function switchMode(next: "login" | "signup") {
     setMode(next);
     setError(null);
     setPasswordConfirm("");
   }
 
-  async function handleSubmit(e) {
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (submitting) return;
     if (isSignup && password !== passwordConfirm) {
@@ -47,9 +49,9 @@ export default function Login() {
       } else {
         await login(username.trim(), password);
       }
-      navigate(location.state?.from || "/app", { replace: true });
+      navigate(state?.from || "/app", { replace: true });
     } catch (err) {
-      setError(err.message || "잠시 후 다시 시도해주세요.");
+      setError((err as Error).message || "잠시 후 다시 시도해주세요.");
     } finally {
       setSubmitting(false);
     }

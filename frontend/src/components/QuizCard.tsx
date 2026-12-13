@@ -1,26 +1,32 @@
 import { useState } from "react";
+import type { Quiz } from "../types";
+
+interface Props {
+  quiz: Quiz;
+  onAnswer: (quizId: string, choice: number) => Promise<void>;
+}
 
 const LABELS = ["A", "B", "C", "D", "E", "F"];
 
-export default function QuizCard({ quiz, onAnswer }) {
-  const [pending, setPending] = useState(null);
-  const [error, setError] = useState(null);
+export default function QuizCard({ quiz, onAnswer }: Props) {
+  const [pending, setPending] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const answered = quiz.answered;
 
-  async function pick(index) {
+  async function pick(index: number) {
     if (answered || pending !== null) return;
     setPending(index);
     setError(null);
     try {
       await onAnswer(quiz.id, index);
     } catch (err) {
-      setError(err.message || "채점하지 못했어요. 다시 눌러주세요.");
+      setError((err as Error).message || "채점하지 못했어요. 다시 눌러주세요.");
     } finally {
       setPending(null);
     }
   }
 
-  function stateOf(index) {
+  function stateOf(index: number) {
     if (!answered) return pending === index ? "pending" : "";
     if (index === answered.answer_index) return "right";
     if (index === answered.choice) return "wrong";

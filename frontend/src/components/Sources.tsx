@@ -1,6 +1,7 @@
 import { useState } from "react";
+import type { Source } from "../types";
 
-export default function Sources({ sources }) {
+export default function Sources({ sources }: { sources: Source[] }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="sources">

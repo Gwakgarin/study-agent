@@ -1,13 +1,19 @@
-import { useEffect, useState } from "react";
-import { fetchAuthConfig, saveGuest } from "../api.js";
+import { type FormEvent, useEffect, useState } from "react";
+import { fetchAuthConfig, saveGuest } from "../api";
+import type { User } from "../types";
 
-export default function SaveProgress({ onClose, onSaved }) {
+interface Props {
+  onClose: () => void;
+  onSaved: (user: User) => void;
+}
+
+export default function SaveProgress({ onClose, onSaved }: Props) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [signupCode, setSignupCode] = useState("");
   const [codeRequired, setCodeRequired] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     fetchAuthConfig()
@@ -16,14 +22,14 @@ export default function SaveProgress({ onClose, onSaved }) {
   }, []);
 
   useEffect(() => {
-    function onKey(e) {
+    function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") onClose();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  async function handleSubmit(e) {
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (submitting) return;
     setSubmitting(true);
@@ -31,7 +37,7 @@ export default function SaveProgress({ onClose, onSaved }) {
     try {
       onSaved(await saveGuest(username.trim(), password, signupCode.trim()));
     } catch (err) {
-      setError(err.message || "잠시 후 다시 시도해주세요.");
+      setError((err as Error).message || "잠시 후 다시 시도해주세요.");
     } finally {
       setSubmitting(false);
     }
