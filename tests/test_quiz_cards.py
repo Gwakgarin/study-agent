@@ -4,21 +4,21 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server
-from src import auth, projects, quizzes, sessions, tracker, usage
+from src import auth, projects, quizzes, reqlog, sessions, tracker, usage
 from tests.test_display import QUIZ, _call
 
 
 @pytest.fixture(autouse=True)
 def isolated_db(tmp_path, monkeypatch):
     db_path = tmp_path / "study-agent.db"
-    for module in (sessions, projects, auth, usage, quizzes, tracker):
+    for module in (sessions, projects, auth, usage, quizzes, tracker, reqlog):
         monkeypatch.setattr(module, "DB_PATH", db_path)
     monkeypatch.setattr(projects, "PROJECTS_ROOT", tmp_path / "projects")
 
 
 @pytest.fixture
 def setup(monkeypatch):
-    def quiz_turn(messages, project_id):
+    def quiz_turn(messages, project_id, trace=None):
         messages += [
             {"role": "assistant", "tool_calls": [_call("c1", "generate_quiz")]},
             {"role": "tool", "tool_call_id": "c1", "content": json.dumps(QUIZ, ensure_ascii=False)},

@@ -26,9 +26,13 @@ JSON으로만 답하세요: {{"concept": "개념 이름", "answerable": true}} �
 {context}"""  # noqa: E501 (prompt text)
 
 
-def can_answer(query: str, chunks: list[dict], question: str | None = None) -> bool:
+def can_answer(
+    query: str, chunks: list[dict], question: str | None = None, trace=None, stage: str = "first"
+) -> bool:
     """True when the chunks hold what the query asks for. Fails open: on any error the search results are kept."""
     if not chunks:
+        if trace is not None:
+            trace.add_gate(stage, query, False, None, "no search results")
         return False
     # A search query is often just keywords; the user's own wording says what is actually asked.
     ask = f"질문: {question}\n검색어: {query}" if question and question != query else f"질문: {query}"
@@ -40,6 +44,15 @@ def can_answer(query: str, chunks: list[dict], question: str | None = None) -> b
             response_format={"type": "json_object"},
             temperature=0,
         )
-        return bool(json.loads(response.choices[0].message.content).get("answerable", True))
-    except Exception:
+        if trace is not None:
+            trace.add_usage("gate", settings.gate_model, getattr(response, "usage", None))
+        verdict = json.loads(response.choices[0].message.content)
+        answerable = bool(verdict.get("answerable", True))
+        if trace is not None:
+            trace.add_gate(stage, query, answerable, verdict.get("concept"))
+        return answerable
+    except Exception as exc:
+        # Still fails open, but the log shows the gate was skipped rather than passed.
+        if trace is not None:
+            trace.add_gate(stage, query, True, None, f"{type(exc).__name__}: {exc}"[:200])
         return True

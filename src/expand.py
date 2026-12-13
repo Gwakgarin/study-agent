@@ -17,7 +17,7 @@ JSON으로만 답하세요: {{"terms": ["용어1", "용어2"]}}
 질문: {question}"""  # noqa: E501 (prompt text)
 
 
-def expand_query(question: str) -> list[str]:
+def expand_query(question: str, trace=None) -> list[str]:
     """Candidate terms for the question; an empty list on any error, so search just goes without them."""
     try:
         response = get_client().chat.completions.create(
@@ -26,6 +26,8 @@ def expand_query(question: str) -> list[str]:
             response_format={"type": "json_object"},
             temperature=0,
         )
+        if trace is not None:
+            trace.add_usage("expand", settings.expand_model, getattr(response, "usage", None))
         terms = json.loads(response.choices[0].message.content).get("terms", [])
         return [t.strip() for t in terms if isinstance(t, str) and t.strip()][:5]
     except Exception:

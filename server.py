@@ -22,7 +22,7 @@ from openai import (
 )
 from pydantic import BaseModel
 
-from src import auth, display, ingest, projects, quizzes, search, usage, webnote
+from src import auth, display, ingest, projects, quizzes, reqlog, search, usage, webnote
 from src.agent import ToolLoopError, new_conversation, run_turn, run_turn_stream
 from src.config import settings
 from src.sessions import get_project_id, load_session, save_session
@@ -317,51 +317,77 @@ def _chat_failure(exc: Exception) -> HTTPException:
     return HTTPException(500, "답변을 만드는 중 오류가 났어요.")
 
 
-def _start_chat(req: ChatRequest, user: dict) -> list[dict]:
+def _start_chat(req: ChatRequest, user: dict, endpoint: str) -> tuple[list[dict], reqlog.Trace]:
     owned_project(req.project_id, user)
     _check_session(req.session_id, req.project_id)
-    limit = settings.guest_chat_limit_per_hour if user.get("is_guest") else settings.chat_limit_per_hour
+    # Shared budget first: when it is spent nobody gets an answer, whatever their own count.
+    if reqlog.cost_today() >= settings.daily_cost_limit_usd:
+        raise HTTPException(503, "오늘 준비한 AI 사용량을 모두 써서 잠시 쉬고 있어요. 내일 다시 와주세요.")
+    guest = bool(user.get("is_guest"))
+    hint = " 기록을 저장하면 더 많이 쓸 수 있어요." if guest else " 잠시 후 다시 보내주세요."
+    limit = settings.guest_chat_limit_per_hour if guest else settings.chat_limit_per_hour
     if usage.chats_in_last_hour(user["id"]) >= limit:
-        hint = " 기록을 저장하면 더 많이 쓸 수 있어요." if user.get("is_guest") else " 잠시 후 다시 보내주세요."
         raise HTTPException(429, f"한 시간에 {limit}번까지 질문할 수 있어요.{hint}")
+    day_limit = settings.guest_chat_limit_per_day if guest else settings.chat_limit_per_day
+    if reqlog.requests_today(user["id"]) >= day_limit:
+        raise HTTPException(429, f"하루에 {day_limit}번까지 질문할 수 있어요.{hint}")
     messages = load_session(req.session_id) or new_conversation()
     messages.append({"role": "user", "content": req.message})
     usage.record_chat(user["id"])
-    return messages
+    trace = reqlog.Trace(
+        user_id=user["id"],
+        is_guest=guest,
+        project_id=req.project_id,
+        session_id=req.session_id,
+        endpoint=endpoint,
+        question=req.message,
+    )
+    return messages, trace
 
 
 @app.post("/api/chat/stream")
 def chat_stream(req: ChatRequest, user: dict = Depends(current_user)):
     # Checks run before the stream opens, so they still answer with normal status codes.
-    messages = _start_chat(req, user)
+    messages, trace = _start_chat(req, user, "stream")
 
     def events():
         def event(payload: dict) -> str:
             return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
         try:
-            for kind, text in run_turn_stream(messages, req.project_id):
+            for kind, text in run_turn_stream(messages, req.project_id, trace):
+                if kind == "delta":
+                    trace.mark_first_token()
                 yield event({"type": kind, "text": text})
+            save_session(req.session_id, req.project_id, messages)
+            yield event({"type": "done", "messages": _screen(messages)})
         except Exception as exc:
+            trace.fail(exc)
             # As with /api/chat, nothing is saved, so the message can be resent.
             failure = _chat_failure(exc)
             yield event({"type": "error", "status": failure.status_code, "detail": failure.detail})
-            return
-        save_session(req.session_id, req.project_id, messages)
-        yield event({"type": "done", "messages": _screen(messages)})
+        except BaseException as exc:
+            # The client went away mid-answer (the generator is closed): still log what was spent.
+            trace.fail(exc)
+            raise
+        finally:
+            trace.save()
 
     return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
 @app.post("/api/chat")
 def chat(req: ChatRequest, user: dict = Depends(current_user)):
-    messages = _start_chat(req, user)
+    messages, trace = _start_chat(req, user, "chat")
     try:
-        messages = run_turn(messages, req.project_id)
+        messages = run_turn(messages, req.project_id, trace)
     except Exception as exc:
+        trace.fail(exc)
         # Nothing is saved, so the stored session stays exactly as it was before
         # this message and the client can resend it.
         raise _chat_failure(exc) from exc
+    finally:
+        trace.save()
     save_session(req.session_id, req.project_id, messages)
     return {"messages": _screen(messages)}
 

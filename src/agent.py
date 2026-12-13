@@ -62,10 +62,10 @@ def _last_user_text(messages: list[dict]) -> str | None:
     return None
 
 
-def run_turn(messages: list[dict], project_id: str) -> list[dict]:
+def run_turn(messages: list[dict], project_id: str, trace=None) -> list[dict]:
     """Run one assistant turn, including any tool calls, appending to messages."""
     client = get_client()
-    tool_functions = build_tool_functions(project_id, _last_user_text(messages))
+    tool_functions = build_tool_functions(project_id, _last_user_text(messages), trace)
 
     for round_no in range(settings.max_tool_rounds):
         response = client.chat.completions.create(
@@ -74,6 +74,8 @@ def run_turn(messages: list[dict], project_id: str) -> list[dict]:
             tools=TOOL_SCHEMAS,
             tool_choice=_tool_choice(round_no),
         )
+        if trace is not None:
+            trace.add_usage("chat", CHAT_MODEL, getattr(response, "usage", None))
         message = response.choices[0].message
         messages.append(message.model_dump(exclude_none=True))
 
@@ -104,11 +106,11 @@ TOOL_STATUS = {
 }
 
 
-def run_turn_stream(messages: list[dict], project_id: str):
+def run_turn_stream(messages: list[dict], project_id: str, trace=None):
     """Same loop as run_turn, but yields ("status", text) while tools run and
     ("delta", text) as the final answer is generated. messages is updated in place."""
     client = get_client()
-    tool_functions = build_tool_functions(project_id, _last_user_text(messages))
+    tool_functions = build_tool_functions(project_id, _last_user_text(messages), trace)
 
     for round_no in range(settings.max_tool_rounds):
         stream = client.chat.completions.create(
@@ -117,13 +119,18 @@ def run_turn_stream(messages: list[dict], project_id: str):
             tools=TOOL_SCHEMAS,
             tool_choice=_tool_choice(round_no),
             stream=True,
+            # Adds one last chunk with token counts and no choices.
+            stream_options={"include_usage": True},
         )
+        usage = None
         content = []
         calls: dict[int, dict] = {}
         # The first sentence is held back until we know whether it is a refusal; if it
         # is, only the clipped refusal is shown (see src/refusal.py).
         held, decided = "", None
         for chunk in stream:
+            if getattr(chunk, "usage", None) is not None:
+                usage = chunk.usage
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta
@@ -148,6 +155,8 @@ def run_turn_stream(messages: list[dict], project_id: str):
                 if piece.function and piece.function.arguments:
                     call["arguments"] += piece.function.arguments
 
+        if trace is not None:
+            trace.add_usage("chat", CHAT_MODEL, usage)
         if not calls:
             full = "".join(content)
             clipped = clip_refusal(full) if decided != "pass" else None

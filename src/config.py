@@ -52,6 +52,20 @@ class Settings(BaseSettings):
     guest_chat_limit_per_hour: int = 10
     # Clearing cookies makes a new guest, so cap how many one address can start a day.
     guest_limit_per_ip_per_day: int = 5
+    # Rolling 24-hour caps on top of the hourly ones. The cost cap is for every user together:
+    # once chat requests logged in the last 24 hours reach it, chat stops until older ones age out.
+    chat_limit_per_day: int = 100
+    guest_chat_limit_per_day: int = 20
+    daily_cost_limit_usd: float = 1.0
+    # Each chat request is kept in request_log (question, search results, gate, tokens, cost) this long.
+    request_log_retention_days: int = 90
+    # USD per million tokens (input, output). Update when OpenAI changes prices; a model missing
+    # here is logged with cost 0 and priced=false so it stands out.
+    model_prices_per_million: dict[str, tuple[float, float]] = {
+        "gpt-4o-mini": (0.15, 0.60),
+        "gpt-4o": (2.50, 10.00),
+        "text-embedding-3-small": (0.02, 0.0),
+    }
     max_upload_mb: int = 5
     max_notes_per_project: int = 20
 
