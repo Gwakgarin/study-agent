@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import ConsentNotice from "../components/ConsentNotice";
 import Logo from "../components/Logo";
 import { useUser } from "../components/RequireAuth";
 import { AuthRequiredError, createProject, createSampleProject, fetchProjects, logout } from "../api";
@@ -130,6 +131,7 @@ export default function Projects() {
           </button>
         </form>
         {error && <div className="error-banner">{error}</div>}
+        {user.is_guest && <ConsentNotice />}
 
         {projects === null ? null : projects.length === 0 ? (
           <div className="sample-cta">

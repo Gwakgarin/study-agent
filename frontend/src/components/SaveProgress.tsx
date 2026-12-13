@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useState } from "react";
 import { fetchAuthConfig, saveGuest } from "../api";
+import ConsentNotice from "./ConsentNotice";
 import type { User } from "../types";
 
 interface Props {
@@ -86,6 +87,7 @@ export default function SaveProgress({ onClose, onSaved }: Props) {
             {error}
           </div>
         )}
+        <ConsentNotice />
         <div className="modal-actions">
           <button type="button" className="btn-ghost" onClick={onClose}>
             나중에

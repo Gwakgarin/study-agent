@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import ConsentNotice from "../components/ConsentNotice";
 import Logo from "../components/Logo";
 import { fetchAuthConfig, login, signup } from "../api";
 
@@ -163,6 +164,7 @@ export default function Login() {
           >
             {submitting ? "잠시만요..." : isSignup ? "가입하고 시작하기" : "로그인"}
           </button>
+          {isSignup && <ConsentNotice />}
         </form>
         {!notice && (
           <Link to="/app" className="auth-guest-link">가입 없이 둘러보기</Link>

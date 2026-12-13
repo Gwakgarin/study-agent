@@ -2697,3 +2697,11 @@ body {
   .lp-pull-chips .chip, .lp-pull-note { opacity: 1; transform: none; }
   .lp-pull-note { position: static; }
 }
+
+.consent-note {
+  margin: 12px 0 0;
+  font-size: 0.78rem;
+  line-height: 1.6;
+  color: var(--text-muted);
+  max-width: 60ch;
+}
