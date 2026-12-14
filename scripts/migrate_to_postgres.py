@@ -111,7 +111,7 @@ def migrate(data_dir: Path, dry_run: bool = False) -> dict:
         pass
 
     try:
-        with db.connect() as conn:
+        with db.transaction() as conn:
             targets = (*TABLES, "notes", "chunks")
             occupied = [t for t in targets if conn.execute(f"SELECT 1 FROM {t} LIMIT 1").fetchone()]
             if occupied:

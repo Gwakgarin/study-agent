@@ -4,7 +4,7 @@ FAISS exact (in process, the old app), pgvector exact (the app's query) and pgve
 Vectors come from eval/.cache, so nothing is paid for; a missing one stops the run.
 
     python -m scripts.bench_vector                     # local Docker Postgres
-    python -m scripts.bench_vector --use-env-database  # DATABASE_URL from .env (e.g. Neon)
+    python -m scripts.bench_vector --use-env-database --subject-only  # latency on DATABASE_URL (e.g. Neon)
 
 Only a throwaway schema, recap_bench, is written, and it is dropped at the end.
 Needs faiss-cpu (requirements-dev.txt).
@@ -135,6 +135,9 @@ def quality(rankings, questions, chunks, bm25, exact) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--use-env-database", action="store_true", help="measure DATABASE_URL instead of local Docker")
+    parser.add_argument(
+        "--subject-only", action="store_true", help="skip the shared-table scenarios (little data written)"
+    )
     args = parser.parse_args()
     url = LOCAL_URL
     if args.use_env_database:
@@ -157,6 +160,9 @@ def main() -> None:
             normalize(rng.normal(0, 1, vectors.shape).astype("float32")) for _ in range(COPIES)
         ],
     }
+
+    if args.subject_only:
+        scenarios = {"subject alone": []}
 
     with tempfile.TemporaryDirectory() as folder, connect(url) as conn:
         conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
