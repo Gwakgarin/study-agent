@@ -4,16 +4,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server
-from src import auth, projects, quizzes, reqlog, sessions, tracker, usage
+from src import db, sessions, tracker
 from tests.test_display import QUIZ, _call
-
-
-@pytest.fixture(autouse=True)
-def isolated_db(tmp_path, monkeypatch):
-    db_path = tmp_path / "study-agent.db"
-    for module in (sessions, projects, auth, usage, quizzes, tracker, reqlog):
-        monkeypatch.setattr(module, "DB_PATH", db_path)
-    monkeypatch.setattr(projects, "PROJECTS_ROOT", tmp_path / "projects")
 
 
 @pytest.fixture
@@ -58,8 +50,9 @@ def test_correct_choice_is_graded_and_recorded(setup):
 
     assert card["answered"]["correct"] is True
     assert tracker.get_weak_topics(project_id) == []
-    stats = tracker.get_connection().execute("SELECT topic, correct FROM answers").fetchall()
-    assert stats == [("정규화", 1)]
+    with db.connect() as conn:
+        stats = conn.execute("SELECT topic, correct FROM answers").fetchall()
+    assert stats == [("정규화", True)]
 
 
 def test_wrong_choice_shows_answer_and_becomes_weak_topic(setup):
@@ -78,7 +71,8 @@ def test_second_answer_does_not_change_the_result(setup):
     card = _answer(client, project_id, session_id, 1).json()
 
     assert card["answered"]["choice"] == 0
-    count = tracker.get_connection().execute("SELECT COUNT(*) FROM answers").fetchone()[0]
+    with db.connect() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM answers").fetchone()[0]
     assert count == 1
 
 

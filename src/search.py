@@ -1,63 +1,83 @@
-"""Query the per-project FAISS index built by ingest.py."""
+"""Search a subject's notes: exact vector search over its chunks, fused with BM25."""
 
-import json
-
-import faiss
 import numpy as np
 
+from src import db
 from src.hybrid import BM25, fuse
-from src.ingest import EMBEDDING_MODEL, embedding_text, get_client
-from src.projects import index_dir
+from src.ingest import EMBEDDING_MODEL, embedding_text, get_client, normalize
 from src.reqlog import chunk_id
 
-_cache: dict[str, tuple] = {}
-_bm25_cache: dict[str, tuple] = {}
+# Chunk texts and the BM25 index built from them, per subject. Chunk ids change whenever a
+# note is written or deleted, which is how a stale entry is noticed.
+_cache: dict[str, tuple[list[int], list[dict], BM25]] = {}
+# Indexes held in memory only (the evaluation's corpus), searched without the database.
+_memory: dict[str, tuple[np.ndarray, list[dict], BM25]] = {}
 # How many candidates each ranking contributes before fusion.
 POOL = 20
 
 
-def _bm25(project_id: str, metadata: list[dict]) -> BM25:
-    # Keyed on the metadata object itself, so a reloaded or replaced index rebuilds it.
-    cached = _bm25_cache.get(project_id)
-    if cached is None or cached[0] is not metadata:
-        cached = (metadata, BM25([embedding_text(m) for m in metadata]))
-        _bm25_cache[project_id] = cached
-    return cached[1]
+def _bm25(metadata: list[dict]) -> BM25:
+    return BM25([embedding_text(m) for m in metadata])
+
+
+def use_memory_index(project_id: str, vectors: np.ndarray, metadata: list[dict]) -> None:
+    """Serve project_id from these normalized vectors instead of the database."""
+    _memory[project_id] = (vectors, metadata, _bm25(metadata))
 
 
 def invalidate(project_id: str) -> None:
-    """Drop a project's cached index so the next search reloads it from disk."""
+    """Drop a subject's cached chunks so the next search reads them again."""
     _cache.pop(project_id, None)
-    _bm25_cache.pop(project_id, None)
 
 
-def _load_index(project_id: str):
-    if project_id not in _cache:
-        project_index_dir = index_dir(project_id)
-        index_path = project_index_dir / "notes.index"
-        metadata_path = project_index_dir / "metadata.json"
-        if not index_path.exists():
-            raise FileNotFoundError(
-                f"No index found at {index_path} — upload notes for this project first."
-            )
-        index = faiss.read_index(str(index_path))
-        metadata = json.loads(metadata_path.read_text())
-        _cache[project_id] = (index, metadata)
+def _load(project_id: str) -> tuple[list[int], list[dict], BM25]:
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT chunks.id, notes.name, chunks.chunk_index, chunks.section, chunks.text"
+            " FROM chunks JOIN notes ON notes.id = chunks.note_id WHERE chunks.project_id = %s",
+            (project_id,),
+        ).fetchall()
+    if not rows:
+        raise FileNotFoundError(f"No notes indexed for project {project_id}: upload notes first.")
+    # Note name, then position in the note: the order BM25 ties and logged chunk ids rely on.
+    rows.sort(key=lambda r: (r[1], r[2]))
+    metadata = [{"source": r[1], "chunk_index": r[2], "section": r[3], "text": r[4]} for r in rows]
+    _cache[project_id] = ([r[0] for r in rows], metadata, _bm25(metadata))
     return _cache[project_id]
 
 
+def _distances(project_id: str, vector: np.ndarray) -> dict[int, float]:
+    with db.connect() as conn:
+        # <#> is the negative inner product.
+        rows = conn.execute(
+            "SELECT id, embedding <#> %s FROM chunks WHERE project_id = %s", (vector, project_id)
+        ).fetchall()
+    return {chunk: -distance for chunk, distance in rows}
+
+
 def search_notes(project_id: str, query: str, k: int = 5, trace=None) -> list[dict]:
-    index, metadata = _load_index(project_id)
+    memory = _memory.get(project_id)
+    # Checked before embedding, so a subject without notes costs nothing.
+    cached = None if memory else _cache.get(project_id) or _load(project_id)
 
     response = get_client().embeddings.create(model=EMBEDDING_MODEL, input=[query])
     if trace is not None:
         trace.add_usage("embedding", EMBEDDING_MODEL, getattr(response, "usage", None))
-    vector = np.array([response.data[0].embedding], dtype="float32")
-    faiss.normalize_L2(vector)
+    vector = normalize(np.array([response.data[0].embedding], dtype="float32"))[0]
 
-    _, dense = index.search(vector, min(max(POOL, k), len(metadata)))
-    dense_ranking = [int(i) for i in dense[0] if i != -1]
-    fused = fuse(dense_ranking, _bm25(project_id, metadata).rank(query, POOL), k)[:k]
+    if memory:
+        vectors, metadata, bm25 = memory
+        scores = (vectors @ vector).tolist()
+    else:
+        ids, metadata, bm25 = cached
+        by_id = _distances(project_id, vector)
+        if by_id.keys() != set(ids):
+            ids, metadata, bm25 = _load(project_id)
+            by_id = _distances(project_id, vector)
+        scores = [by_id.get(i, -1.0) for i in ids]
+
+    dense_ranking = sorted(range(len(metadata)), key=lambda i: (-scores[i], i))[: max(POOL, k)]
+    fused = fuse(dense_ranking, bm25.rank(query, POOL), k)[:k]
 
     results, logged = [], []
     for idx in fused:
@@ -67,8 +87,8 @@ def search_notes(project_id: str, query: str, k: int = 5, trace=None) -> list[di
                 "source": entry["source"],
                 "section": entry.get("section", ""),
                 "text": entry["text"],
-                # Cosine similarity, as before: callers read it as "how close is this chunk".
-                "score": float(index.reconstruct(idx) @ vector[0]),
+                # Cosine similarity: callers read it as "how close is this chunk".
+                "score": float(scores[idx]),
             }
         )
         # The id goes to the request log only; the model sees the same fields as before.

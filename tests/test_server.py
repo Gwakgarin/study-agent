@@ -1,18 +1,9 @@
-import json
 
 import pytest
 from fastapi.testclient import TestClient
 
 import server
-from src import auth, projects, quizzes, reqlog, sessions, tracker, usage
-
-
-@pytest.fixture(autouse=True)
-def isolated_db(tmp_path, monkeypatch):
-    db_path = tmp_path / "study-agent.db"
-    for module in (sessions, projects, auth, usage, quizzes, tracker, reqlog):
-        monkeypatch.setattr(module, "DB_PATH", db_path)
-    monkeypatch.setattr(projects, "PROJECTS_ROOT", tmp_path / "projects")
+from src import db, ingest, sessions
 
 
 @pytest.fixture
@@ -163,15 +154,9 @@ def test_list_notes_returns_empty_when_no_index_yet(client, p1):
     assert res.json() == []
 
 
-def test_list_notes_groups_chunks_by_source(client, p1):
-    index_dir = projects.index_dir(p1)
-    index_dir.mkdir(parents=True)
-    metadata = [
-        {"source": "a.md", "chunk_index": 0, "text": "x"},
-        {"source": "a.md", "chunk_index": 1, "text": "y"},
-        {"source": "b.txt", "chunk_index": 0, "text": "z"},
-    ]
-    (index_dir / "metadata.json").write_text(json.dumps(metadata))
+def test_list_notes_groups_chunks_by_source(client, p1, monkeypatch, fake_openai_factory):
+    monkeypatch.setattr(ingest, "get_client", lambda: fake_openai_factory())
+    ingest.add_notes(p1, [("b.txt", b"z"), ("a.md", b"## one\nx\n## two\ny")])
 
     res = client.get("/api/notes", params={"project_id": p1})
 
@@ -179,12 +164,9 @@ def test_list_notes_groups_chunks_by_source(client, p1):
     assert res.json() == [{"source": "a.md", "chunks": 2}, {"source": "b.txt", "chunks": 1}]
 
 
-def test_list_notes_are_isolated_per_project(client, p1):
-    index_dir = projects.index_dir(p1)
-    index_dir.mkdir(parents=True)
-    (index_dir / "metadata.json").write_text(
-        json.dumps([{"source": "a.md", "chunk_index": 0, "text": "x"}])
-    )
+def test_list_notes_are_isolated_per_project(client, p1, monkeypatch, fake_openai_factory):
+    monkeypatch.setattr(ingest, "get_client", lambda: fake_openai_factory())
+    ingest.add_notes(p1, [("a.md", b"x")])
 
     p2 = client.post("/api/projects", json={"name": "과목2"}).json()["id"]
     res = client.get("/api/notes", params={"project_id": p2})
@@ -203,9 +185,7 @@ def test_upload_notes_rejects_unsupported_extension(client, p1):
     assert "image.png" in res.json()["detail"]
 
 
-def test_upload_notes_saves_files_and_rebuilds_index(client, p1, monkeypatch, fake_openai_factory):
-    from src import ingest
-
+def test_upload_notes_stores_the_file_and_indexes_it(client, p1, monkeypatch, fake_openai_factory):
     fake_client = fake_openai_factory(vectors_by_text={"hello world": [1.0, 0.0]})
     monkeypatch.setattr(ingest, "get_client", lambda: fake_client)
 
@@ -217,8 +197,9 @@ def test_upload_notes_saves_files_and_rebuilds_index(client, p1, monkeypatch, fa
 
     assert res.status_code == 200
     assert res.json() == [{"source": "note.txt", "chunks": 1}]
-    assert (projects.notes_dir(p1) / "note.txt").read_text() == "hello world"
-    assert (projects.index_dir(p1) / "notes.index").exists()
+    with db.connect() as conn:
+        content = conn.execute("SELECT content FROM notes WHERE project_id = %s", (p1,)).fetchone()[0]
+    assert content == b"hello world"
 
 
 def _openai_error(kind):

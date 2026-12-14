@@ -1,4 +1,4 @@
-"""User accounts and login sessions, stored next to the rest of the app data in SQLite.
+"""User accounts and login sessions, stored next to the rest of the app data.
 
 Passwords are hashed with scrypt (stdlib, salted per user). Login tokens live only in the
 browser cookie; the database keeps their SHA-256 so a leaked DB file can't be replayed.
@@ -8,12 +8,11 @@ import hashlib
 import hmac
 import re
 import secrets
-import sqlite3
 import uuid
 
-from src.config import settings
+from psycopg import errors
 
-DB_PATH = settings.db_path
+from src import db
 
 USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_]{3,20}$")
 MIN_PASSWORD_LENGTH = 8
@@ -25,34 +24,6 @@ _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**14, 8, 1
 
 class SignupError(ValueError):
     """Signup input was rejected; the message is safe to show to the user."""
-
-
-def get_connection() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS users (
-            id TEXT PRIMARY KEY,
-            username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-            password_hash TEXT NOT NULL,
-            created_at TEXT NOT NULL DEFAULT (datetime('now'))
-        )
-        """
-    )
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
-    if "is_guest" not in columns:
-        conn.execute("ALTER TABLE users ADD COLUMN is_guest INTEGER NOT NULL DEFAULT 0")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS logins (
-            token_hash TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL,
-            expires_at TEXT NOT NULL
-        )
-        """
-    )
-    return conn
 
 
 def hash_password(password: str) -> str:
@@ -85,17 +56,15 @@ def create_user(username: str, password: str) -> dict:
     _check_signup(username, password)
 
     user_id = str(uuid.uuid4())
-    conn = get_connection()
+    password_hash = hash_password(password)
     try:
-        with conn:
+        with db.connect() as conn:
             conn.execute(
-                "INSERT INTO users (id, username, password_hash) VALUES (?, ?, ?)",
-                (user_id, username, hash_password(password)),
+                "INSERT INTO users (id, username, password_hash) VALUES (%s, %s, %s)",
+                (user_id, username, password_hash),
             )
-    except sqlite3.IntegrityError as exc:
+    except errors.UniqueViolation as exc:
         raise SignupError("이미 사용 중인 아이디예요.") from exc
-    finally:
-        conn.close()
     return {"id": user_id, "username": username, "is_guest": False}
 
 
@@ -103,42 +72,37 @@ def create_guest() -> dict:
     """An account with no password, so someone can try the app before signing up."""
     user_id = str(uuid.uuid4())
     username = GUEST_PREFIX + secrets.token_hex(4)
-    conn = get_connection()
-    with conn:
+    with db.connect() as conn:
         # "!" never matches a scrypt hash, so nobody can log in to a guest with a password.
         conn.execute(
-            "INSERT INTO users (id, username, password_hash, is_guest) VALUES (?, ?, '!', 1)",
+            "INSERT INTO users (id, username, password_hash, is_guest) VALUES (%s, %s, '!', TRUE)",
             (user_id, username),
         )
-    conn.close()
     return {"id": user_id, "username": username, "is_guest": True}
 
 
 def upgrade_guest(user_id: str, username: str, password: str) -> dict:
     """Give a guest a username and password; their subjects and review history stay as they are."""
     _check_signup(username, password)
-    conn = get_connection()
+    password_hash = hash_password(password)
     try:
-        with conn:
+        with db.connect() as conn:
             cur = conn.execute(
-                "UPDATE users SET username = ?, password_hash = ?, is_guest = 0 WHERE id = ? AND is_guest = 1",
-                (username, hash_password(password), user_id),
+                "UPDATE users SET username = %s, password_hash = %s, is_guest = FALSE WHERE id = %s AND is_guest",
+                (username, password_hash, user_id),
             )
-    except sqlite3.IntegrityError as exc:
+    except errors.UniqueViolation as exc:
         raise SignupError("이미 사용 중인 아이디예요.") from exc
-    finally:
-        conn.close()
     if cur.rowcount == 0:
         raise SignupError("이미 저장된 계정이에요.")
     return {"id": user_id, "username": username, "is_guest": False}
 
 
 def authenticate(username: str, password: str) -> dict | None:
-    conn = get_connection()
-    row = conn.execute(
-        "SELECT id, username, password_hash FROM users WHERE username = ?", (username,)
-    ).fetchone()
-    conn.close()
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT id, username, password_hash FROM users WHERE lower(username) = lower(%s)", (username,)
+        ).fetchone()
     if row is None:
         # Hash anyway so an unknown username takes as long as a wrong password.
         hash_password(password)
@@ -154,39 +118,40 @@ def _token_hash(token: str) -> str:
 
 def create_login(user_id: str) -> str:
     token = secrets.token_urlsafe(32)
-    conn = get_connection()
-    with conn:
+    with db.connect() as conn:
         conn.execute(
-            "INSERT INTO logins (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', ?))",
-            (_token_hash(token), user_id, f"+{SESSION_DAYS} days"),
+            "INSERT INTO logins (token_hash, user_id, expires_at) VALUES (%s, %s, now() + %s * interval '1 day')",
+            (_token_hash(token), user_id, SESSION_DAYS),
         )
-    conn.close()
     return token
 
 
 def user_for_token(token: str | None) -> dict | None:
     if not token:
         return None
-    conn = get_connection()
-    row = conn.execute(
-        """
-        SELECT users.id, users.username, users.is_guest
-        FROM logins JOIN users ON users.id = logins.user_id
-        WHERE logins.token_hash = ? AND logins.expires_at > datetime('now')
-        """,
-        (_token_hash(token),),
-    ).fetchone()
-    conn.close()
-    return {"id": row[0], "username": row[1], "is_guest": bool(row[2])} if row else None
+    with db.connect() as conn:
+        row = conn.execute(
+            """
+            SELECT users.id, users.username, users.is_guest
+            FROM logins JOIN users ON users.id = logins.user_id
+            WHERE logins.token_hash = %s AND logins.expires_at > now()
+            """,
+            (_token_hash(token),),
+        ).fetchone()
+    return {"id": row[0], "username": row[1], "is_guest": row[2]} if row else None
 
 
 def delete_login(token: str | None) -> None:
     if not token:
         return
-    conn = get_connection()
-    with conn:
-        conn.execute("DELETE FROM logins WHERE token_hash = ?", (_token_hash(token),))
-    conn.close()
+    with db.connect() as conn:
+        conn.execute("DELETE FROM logins WHERE token_hash = %s", (_token_hash(token),))
+
+
+def find_user_id(username: str) -> str | None:
+    with db.connect() as conn:
+        row = conn.execute("SELECT id FROM users WHERE lower(username) = lower(%s)", (username,)).fetchone()
+    return row[0] if row else None
 
 
 if __name__ == "__main__":
@@ -196,9 +161,7 @@ if __name__ == "__main__":
 
     if len(sys.argv) != 3 or sys.argv[1] != "claim":
         raise SystemExit("Usage: python -m src.auth claim <username>")
-    conn = get_connection()
-    row = conn.execute("SELECT id FROM users WHERE username = ?", (sys.argv[2],)).fetchone()
-    conn.close()
-    if row is None:
+    found = find_user_id(sys.argv[2])
+    if found is None:
         raise SystemExit(f"No user named {sys.argv[2]}")
-    print(f"Moved {claim_unowned_projects(row[0])} project(s) to {sys.argv[2]}.")
+    print(f"Moved {claim_unowned_projects(found)} project(s) to {sys.argv[2]}.")

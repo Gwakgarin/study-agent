@@ -1,5 +1,4 @@
-# Fly.io deployment. Create the volume once before the first deploy:
-#   fly volumes create recap_data --size 1 --region nrt
+# Fly.io deployment. Data lives in Postgres: set it with `fly secrets set DATABASE_URL=...`.
 app = "recap-study-agent"
 primary_region = "nrt"
 
@@ -9,8 +8,8 @@ primary_region = "nrt"
   # The site is HTTPS-only on Fly, so the login cookie never travels in clear text.
   COOKIE_SECURE = "true"
 
-# SQLite (tracker.db) and per-project FAISS indexes live under /app/data,
-# so mounting the volume there keeps them across deploys and restarts.
+# The app no longer writes here. The volume still holds the SQLite database and FAISS indexes
+# from before the move to Postgres; keep it until a rollback is no longer wanted (docs/postgres.md).
 [mounts]
   source = "recap_data"
   destination = "/app/data"

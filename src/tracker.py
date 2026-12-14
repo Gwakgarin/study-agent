@@ -1,44 +1,10 @@
-"""SQLite-backed tracking of quiz answers and a spaced-repetition review schedule."""
+"""Tracking of quiz answers and a spaced-repetition review schedule."""
 
-import sqlite3
-
-from src.config import settings
-
-DB_PATH = settings.db_path
+from src import db
 
 # Simplified SM-2: no manual quality rating, just correct/incorrect.
 MIN_EASE_FACTOR = 1.3
 DEFAULT_EASE_FACTOR = 2.5
-
-
-def get_connection() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS answers (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            project_id TEXT NOT NULL,
-            topic TEXT NOT NULL,
-            correct INTEGER NOT NULL,
-            answered_at TEXT NOT NULL DEFAULT (datetime('now'))
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS schedule (
-            project_id TEXT NOT NULL,
-            topic TEXT NOT NULL,
-            repetitions INTEGER NOT NULL DEFAULT 0,
-            interval_days REAL NOT NULL DEFAULT 0,
-            ease_factor REAL NOT NULL DEFAULT 2.5,
-            next_review_at TEXT NOT NULL DEFAULT (datetime('now')),
-            PRIMARY KEY (project_id, topic)
-        )
-        """
-    )
-    return conn
 
 
 def _next_schedule(repetitions: int, interval_days: float, ease_factor: float, correct: bool):
@@ -59,36 +25,33 @@ def _next_schedule(repetitions: int, interval_days: float, ease_factor: float, c
 
 
 def record_answer(project_id: str, topic: str, correct: bool) -> None:
-    conn = get_connection()
-    with conn:
+    with db.connect() as conn:
         conn.execute(
-            "INSERT INTO answers (project_id, topic, correct) VALUES (?, ?, ?)",
-            (project_id, topic, int(correct)),
+            "INSERT INTO answers (project_id, topic, correct) VALUES (%s, %s, %s)",
+            (project_id, topic, bool(correct)),
         )
 
+        # Make sure the row exists, then lock it, so two answers at once can't overwrite each other.
+        conn.execute(
+            "INSERT INTO schedule (project_id, topic, ease_factor) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+            (project_id, topic, DEFAULT_EASE_FACTOR),
+        )
         row = conn.execute(
-            "SELECT repetitions, interval_days, ease_factor FROM schedule WHERE project_id = ? AND topic = ?",
+            "SELECT repetitions, interval_days, ease_factor FROM schedule"
+            " WHERE project_id = %s AND topic = %s FOR UPDATE",
             (project_id, topic),
         ).fetchone()
-        repetitions, interval_days, ease_factor = row or (0, 0, DEFAULT_EASE_FACTOR)
 
-        repetitions, interval_days, ease_factor = _next_schedule(
-            repetitions, interval_days, ease_factor, correct
-        )
+        repetitions, interval_days, ease_factor = _next_schedule(*row, correct)
 
         conn.execute(
             """
-            INSERT INTO schedule (project_id, topic, repetitions, interval_days, ease_factor, next_review_at)
-            VALUES (?, ?, ?, ?, ?, datetime('now', ? || ' days'))
-            ON CONFLICT(project_id, topic) DO UPDATE SET
-                repetitions = excluded.repetitions,
-                interval_days = excluded.interval_days,
-                ease_factor = excluded.ease_factor,
-                next_review_at = excluded.next_review_at
+            UPDATE schedule SET repetitions = %s, interval_days = %s, ease_factor = %s,
+                next_review_at = now() + %s * interval '1 day'
+            WHERE project_id = %s AND topic = %s
             """,
-            (project_id, topic, repetitions, interval_days, ease_factor, str(interval_days)),
+            (repetitions, interval_days, ease_factor, float(interval_days), project_id, topic),
         )
-    conn.close()
 
 
 def _adjusted_wrong_rate(wrong: int, attempts: int) -> float:
@@ -112,22 +75,21 @@ def get_weak_topics(project_id: str, limit: int = 5) -> list[dict]:
     attempts so they don't outrank topics with more, worse, evidence.
     See _adjusted_wrong_rate for the smoothing this relies on.
     """
-    conn = get_connection()
-    rows = conn.execute(
-        """
-        SELECT
-            topic,
-            COUNT(*) AS attempts,
-            SUM(1 - correct) AS wrong,
-            CAST(SUM(1 - correct) AS FLOAT) / COUNT(*) AS wrong_rate
-        FROM answers
-        WHERE project_id = ?
-        GROUP BY topic
-        HAVING wrong > 0
-        """,
-        (project_id,),
-    ).fetchall()
-    conn.close()
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                topic,
+                COUNT(*) AS attempts,
+                COUNT(*) FILTER (WHERE NOT correct) AS wrong,
+                (COUNT(*) FILTER (WHERE NOT correct))::float8 / COUNT(*) AS wrong_rate
+            FROM answers
+            WHERE project_id = %s
+            GROUP BY topic
+            HAVING COUNT(*) FILTER (WHERE NOT correct) > 0
+            """,
+            (project_id,),
+        ).fetchall()
 
     topics = [
         {
@@ -145,32 +107,30 @@ def get_weak_topics(project_id: str, limit: int = 5) -> list[dict]:
 
 def get_due_topics(project_id: str) -> list[dict]:
     """Topics whose spaced-repetition schedule says they're due for review now."""
-    conn = get_connection()
-    rows = conn.execute(
-        """
-        SELECT topic, next_review_at
-        FROM schedule
-        WHERE project_id = ? AND next_review_at <= datetime('now')
-        ORDER BY next_review_at ASC
-        """,
-        (project_id,),
-    ).fetchall()
-    conn.close()
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT topic, to_char(next_review_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+            FROM schedule
+            WHERE project_id = %s AND next_review_at <= now()
+            ORDER BY schedule.next_review_at ASC
+            """,
+            (project_id,),
+        ).fetchall()
 
     return [{"topic": r[0], "next_review_at": r[1]} for r in rows]
 
 
 def project_stats(project_id: str) -> dict:
     """Numbers for a project card: how much was practised, how well, and what's due."""
-    conn = get_connection()
-    attempts, correct = conn.execute(
-        "SELECT COUNT(*), COALESCE(SUM(correct), 0) FROM answers WHERE project_id = ?", (project_id,)
-    ).fetchone()
-    due = conn.execute(
-        "SELECT COUNT(*) FROM schedule WHERE project_id = ? AND next_review_at <= datetime('now')",
-        (project_id,),
-    ).fetchone()[0]
-    conn.close()
+    with db.connect() as conn:
+        attempts, correct = conn.execute(
+            "SELECT COUNT(*), COUNT(*) FILTER (WHERE correct) FROM answers WHERE project_id = %s", (project_id,)
+        ).fetchone()
+        due = conn.execute(
+            "SELECT COUNT(*) FROM schedule WHERE project_id = %s AND next_review_at <= now()",
+            (project_id,),
+        ).fetchone()[0]
     return {
         "attempts": attempts,
         "accuracy": correct / attempts if attempts else None,

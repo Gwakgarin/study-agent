@@ -1,21 +1,19 @@
 import json
-import sqlite3
 from types import SimpleNamespace
 
+import numpy as np
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.rows import dict_row
 
 import server
-from src import agent, auth, gate, projects, quizzes, reqlog, search, sessions, tracker, usage
+from src import agent, db, gate, reqlog, search
 from tests.conftest import FakeOpenAI, make_message_response, make_stream
 
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    db_path = tmp_path / "study-agent.db"
-    for module in (sessions, projects, auth, usage, quizzes, tracker, reqlog):
-        monkeypatch.setattr(module, "DB_PATH", db_path)
-    monkeypatch.setattr(projects, "PROJECTS_ROOT", tmp_path / "projects")
     c = TestClient(server.app)
     c.post("/api/auth/signup", json={"username": "alice", "password": "password1"})
     return c
@@ -28,11 +26,8 @@ def _body(client, message="정규화가 뭐야?"):
 
 
 def _rows():
-    conn = sqlite3.connect(reqlog.DB_PATH)
-    conn.row_factory = sqlite3.Row
-    rows = [dict(r) for r in conn.execute("SELECT * FROM request_log ORDER BY id")]
-    conn.close()
-    return rows
+    with db.connect() as conn, conn.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute("SELECT * FROM request_log ORDER BY id").fetchall()
 
 
 def _usage(prompt, completion):
@@ -88,7 +83,7 @@ def test_chat_request_is_logged_with_search_gate_tokens_and_cost(client, monkeyp
     assert json.loads(row["gate"])[0]["answerable"] is True
     # The account id itself is not stored.
     me = client.get("/api/auth/me").json()
-    assert me["id"] not in json.dumps(row)
+    assert me["id"] not in json.dumps(row, default=str)
 
 
 def test_failed_chat_is_still_logged_as_an_error(client, monkeypatch):
@@ -170,7 +165,7 @@ def test_a_failed_log_write_does_not_break_the_answer(client, monkeypatch):
     body = _body(client)
 
     def locked(*_args, **_kwargs):
-        raise sqlite3.OperationalError("database is locked")
+        raise psycopg.OperationalError("connection lost")
 
     monkeypatch.setattr(reqlog.Trace, "_write", locked)
 
@@ -181,10 +176,8 @@ def test_old_rows_are_removed_after_retention(client, monkeypatch):
     monkeypatch.setattr(server, "run_turn", lambda messages, project_id, trace=None: messages)
     body = _body(client)
     client.post("/api/chat", json=body)
-    conn = sqlite3.connect(reqlog.DB_PATH)
-    with conn:
+    with db.connect() as conn:
         conn.execute("UPDATE request_log SET created_at = '2000-01-01T00:00:00+00:00'")
-    conn.close()
 
     client.post("/api/chat", json=body)
 
@@ -229,22 +222,16 @@ def test_gate_logs_concept_and_marks_errors_as_skipped(monkeypatch):
     assert trace.gate[1]["answerable"] is True and "down" in trace.gate[1]["error"]
 
 
-def test_search_logs_chunk_ids_without_changing_what_the_model_sees(monkeypatch, tmp_path):
-    import faiss
-    import numpy as np
-
-    vectors = np.eye(4, dtype="float32")
-    index = faiss.IndexFlatIP(4)
-    index.add(vectors)
+def test_search_logs_chunk_ids_without_changing_what_the_model_sees(monkeypatch):
     metadata = [{"source": "a.md", "section": "", "text": f"조각 {i}"} for i in range(4)]
-    search._cache["p-log"] = (index, metadata)
+    search.use_memory_index("p-log", np.eye(4, dtype="float32"), metadata)
     fake = FakeOpenAI(vectors_by_text={"조각 2": [0, 0, 1, 0]})
     monkeypatch.setattr(search, "get_client", lambda: fake)
+    monkeypatch.setattr(fake.embeddings, "create", lambda model, input: SimpleNamespace(
+        data=[SimpleNamespace(embedding=[0.0, 0.0, 1.0, 0.0])]))
     trace = reqlog.Trace("u", False, "p", "s", "chat", "q")
-    try:
-        results = search.search_notes("p-log", "조각 2", k=2, trace=trace)
-    finally:
-        search.invalidate("p-log")
+
+    results = search.search_notes("p-log", "조각 2", k=2, trace=trace)
 
     assert set(results[0]) == {"source", "section", "text", "score"}
     assert trace.searches[0]["chunks"][0] == {"id": reqlog.chunk_id("a.md", 2, "조각 2"), "score": 1.0}
@@ -272,10 +259,8 @@ def test_cached_input_tokens_are_kept_apart(client, monkeypatch):
 def test_server_start_removes_expired_rows(client, monkeypatch):
     monkeypatch.setattr(server, "run_turn", lambda messages, project_id, trace=None: messages)
     client.post("/api/chat", json=_body(client))
-    conn = sqlite3.connect(reqlog.DB_PATH)
-    with conn:
+    with db.connect() as conn:
         conn.execute("UPDATE request_log SET created_at = '2000-01-01T00:00:00+00:00'")
-    conn.close()
 
     with TestClient(server.app):  # runs the startup hook
         pass
