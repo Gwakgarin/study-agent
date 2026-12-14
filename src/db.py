@@ -2,6 +2,8 @@
 
 import atexit
 import threading
+import time
+import weakref
 from contextlib import contextmanager
 
 import psycopg
@@ -153,9 +155,23 @@ def init_schema(url: str) -> None:
         conn.execute(SCHEMA)
 
 
-def _configure(conn: psycopg.Connection) -> None:
-    register_vector(conn)
-    conn.commit()
+# When each pooled connection was last handed back.
+_returned: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+# A connection used this recently is trusted without asking the server.
+TRUST_SECONDS = 60
+
+
+def _mark_returned(conn: psycopg.Connection) -> None:
+    _returned[conn] = time.monotonic()
+
+
+def _check_if_idle(conn: psycopg.Connection) -> None:
+    """Neon closes idle connections when it suspends, so those are tested before use.
+
+    Testing every time would add a network round trip to every query.
+    """
+    if time.monotonic() - _returned.get(conn, 0) > TRUST_SECONDS:
+        ConnectionPool.check_connection(conn)
 
 
 def _get_pool() -> ConnectionPool:
@@ -168,11 +184,12 @@ def _get_pool() -> ConnectionPool:
                 url,
                 min_size=1,
                 max_size=10,
-                # A pooled Neon endpoint cannot keep prepared statements.
-                kwargs={"prepare_threshold": None},
-                configure=_configure,
-                # Neon closes idle connections when it suspends; replace them instead of failing.
-                check=ConnectionPool.check_connection,
+                # Each statement commits on its own, so a single query is a single round trip
+                # (no BEGIN or COMMIT). A pooled Neon endpoint cannot keep prepared statements.
+                kwargs={"autocommit": True, "prepare_threshold": None},
+                configure=register_vector,
+                reset=_mark_returned,
+                check=_check_if_idle,
                 open=True,
             )
         return _pool
@@ -180,8 +197,18 @@ def _get_pool() -> ConnectionPool:
 
 @contextmanager
 def connect():
-    """A pooled connection in one transaction: commits on success, rolls back on an error."""
+    """A pooled connection where each statement commits on its own.
+
+    Use transaction() when several statements must succeed or fail together.
+    """
     with _get_pool().connection() as conn:
+        yield conn
+
+
+@contextmanager
+def transaction():
+    """A pooled connection in one transaction: commits on success, rolls back on an error."""
+    with connect() as conn, conn.transaction():
         yield conn
 
 

@@ -30,7 +30,7 @@ study-agent/
 │       ├── pages/                # Landing, Login, Projects, ChatApp
 │       └── components/           # ChatWindow, ChatMessage, QuizCard, Sources, Sidebar, SaveProgress, Logo
 ├── eval/                        # RAG 품질 평가 (SQLD 노트 6개, 질문 102개, 품질 기준)
-├── tests/                       # pytest (254개 테스트, 20개 모듈)
+├── tests/                       # pytest (256개 테스트, 21개 모듈)
 ├── data/                        # 예전 SQLite/FAISS 데이터 (gitignored, 되돌릴 때만 사용)
 └── .github/workflows/            # CI: ruff + pytest + 프론트 빌드 / 평가 품질 게이트
 ```

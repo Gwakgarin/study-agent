@@ -232,7 +232,7 @@ def add_notes(project_id: str, files: list[tuple[str, bytes]]) -> int:
     texts = [embedding_text(c) for c in entries]
     vectors = iter(_vectors_for(project_id, texts) if texts else [])
 
-    with db.connect() as conn:
+    with db.transaction() as conn:
         for name, data, chunks in chunked:
             note_id = conn.execute(
                 "INSERT INTO notes (project_id, name, content) VALUES (%s, %s, %s)"
@@ -241,19 +241,24 @@ def add_notes(project_id: str, files: list[tuple[str, bytes]]) -> int:
                 (project_id, name, data),
             ).fetchone()[0]
             conn.execute("DELETE FROM chunks WHERE note_id = %s", (note_id,))
-            for chunk in chunks:
-                conn.execute(
+            rows = [
+                (
+                    note_id,
+                    project_id,
+                    chunk["chunk_index"],
+                    chunk.get("section", ""),
+                    chunk["text"],
+                    embedding_key(embedding_text(chunk)),
+                    next(vectors),
+                )
+                for chunk in chunks
+            ]
+            # Sent in one batch: a row at a time would be a network round trip per chunk.
+            with conn.cursor() as cursor:
+                cursor.executemany(
                     "INSERT INTO chunks (note_id, project_id, chunk_index, section, text, embedding_key, embedding)"
                     " VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                    (
-                        note_id,
-                        project_id,
-                        chunk["chunk_index"],
-                        chunk.get("section", ""),
-                        chunk["text"],
-                        embedding_key(embedding_text(chunk)),
-                        next(vectors),
-                    ),
+                    rows,
                 )
     return len(entries)
 

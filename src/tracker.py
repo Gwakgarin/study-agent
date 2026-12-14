@@ -25,7 +25,7 @@ def _next_schedule(repetitions: int, interval_days: float, ease_factor: float, c
 
 
 def record_answer(project_id: str, topic: str, correct: bool) -> None:
-    with db.connect() as conn:
+    with db.transaction() as conn:
         conn.execute(
             "INSERT INTO answers (project_id, topic, correct) VALUES (%s, %s, %s)",
             (project_id, topic, bool(correct)),

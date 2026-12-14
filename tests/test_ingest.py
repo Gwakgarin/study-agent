@@ -155,7 +155,7 @@ def test_note_deletion_is_one_transaction(monkeypatch, fake_openai_factory):
     class Abort(Exception):
         pass
 
-    with pytest.raises(Abort), db.connect() as conn:
+    with pytest.raises(Abort), db.transaction() as conn:
         conn.execute("DELETE FROM notes WHERE project_id = %s", (project_id,))
         # Inside the transaction the chunks are already gone...
         assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
