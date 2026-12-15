@@ -119,20 +119,6 @@ export async function createSession(projectId: string, { fresh = false } = {}) {
   return data;
 }
 
-export function sendMessage(sessionId: string, projectId: string, message: string) {
-  return request<{ messages: ChatMessage[] }>("/chat", {
-    method: "POST",
-    body: JSON.stringify({ session_id: sessionId, project_id: projectId, message }),
-  });
-}
-
-export function resetConversation(sessionId: string, projectId: string) {
-  return request<{ messages: ChatMessage[] }>("/reset", {
-    method: "POST",
-    body: JSON.stringify({ session_id: sessionId, project_id: projectId }),
-  });
-}
-
 export function fetchWeakTopics(projectId: string) {
   return request<WeakTopic[]>(`/weak-topics?project_id=${encodeURIComponent(projectId)}`, { method: "GET" });
 }

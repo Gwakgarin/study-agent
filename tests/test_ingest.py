@@ -26,10 +26,10 @@ def test_chunk_text_strips_whitespace_only_chunks():
     assert all(c == c.strip() and c for c in chunks)
 
 
-def test_load_text_reads_utf8_text_file(tmp_path):
+def test_read_note_reads_utf8_text_file(tmp_path):
     path = tmp_path / "note.md"
     path.write_text("한글 노트 내용", encoding="utf-8")
-    assert ingest.load_text(path) == "한글 노트 내용"
+    assert ingest.read_note(path.name, path.read_bytes()) == "한글 노트 내용"
 
 
 def test_embed_chunks_calls_client_and_returns_float32_array(monkeypatch, fake_openai_factory):
@@ -200,20 +200,20 @@ def _write_docx(path, paragraphs):
         archive.writestr("word/document.xml", xml)
 
 
-def test_load_text_reads_docx_headings_as_markdown(tmp_path):
+def test_read_note_reads_docx_headings_as_markdown(tmp_path):
     path = tmp_path / "n.docx"
     _write_docx(path, [("Heading1", "제목"), ("Heading2", "소제목"), (None, "본문"), (None, "")])
 
-    assert ingest.load_text(path) == "# 제목\n## 소제목\n본문"
+    assert ingest.read_note(path.name, path.read_bytes()) == "# 제목\n## 소제목\n본문"
 
 
-def test_load_text_rejects_docx_that_expands_too_large(tmp_path, monkeypatch):
+def test_read_note_rejects_docx_that_expands_too_large(tmp_path, monkeypatch):
     path = tmp_path / "n.docx"
     _write_docx(path, [(None, "x" * 100)])
     monkeypatch.setattr(ingest, "MAX_DOCX_XML_BYTES", 10)
 
     with pytest.raises(ValueError):
-        ingest.load_text(path)
+        ingest.read_note(path.name, path.read_bytes())
 
 
 def test_chunk_document_follows_headings_and_records_the_heading_path():

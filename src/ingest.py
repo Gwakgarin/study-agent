@@ -77,10 +77,6 @@ def read_note(name: str, data: bytes) -> str:
     return data.decode("utf-8")
 
 
-def load_text(path: Path) -> str:
-    return read_note(path.name, path.read_bytes())
-
-
 def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
     chunks = []
     start = 0
