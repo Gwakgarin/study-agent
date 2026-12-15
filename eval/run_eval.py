@@ -22,14 +22,13 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-import faiss
 import numpy as np
 
 from src import reqlog, search
 from src.agent import new_conversation, run_turn_stream
 from src.config import settings
 from src.hybrid import BM25, fuse
-from src.ingest import EMBEDDING_MODEL, chunk_document, embedding_text, get_client
+from src.ingest import EMBEDDING_MODEL, chunk_document, embedding_text, get_client, normalize
 from src.models import deterministic
 from src.rag_eval import first_hit_rank, gate_failures, hit_rate_at_k, mean_reciprocal_rank
 
@@ -131,15 +130,11 @@ class EmbeddingCache:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(json.dumps(self.data))
         vectors = np.array([self.data[self._key(t)] for t in texts], dtype="float32")
-        faiss.normalize_L2(vectors)
-        return vectors
+        return normalize(vectors)
 
 
-def build_index(chunks: list[dict], cache: EmbeddingCache) -> faiss.Index:
-    vectors = cache.embed([embedding_text(c) for c in chunks])
-    index = faiss.IndexFlatIP(vectors.shape[1])
-    index.add(vectors)
-    return index
+def build_index(chunks: list[dict], cache: EmbeddingCache) -> np.ndarray:
+    return cache.embed([embedding_text(c) for c in chunks])
 
 
 def evaluate_retrieval(
@@ -151,7 +146,8 @@ def evaluate_retrieval(
     bm25 = BM25([embedding_text(c) for c in chunks])
     query_vectors = cache.embed([q["question"] for q in answerable])
     pool = min(search.POOL, len(chunks))
-    _, indices = index.search(query_vectors, pool)
+    # Exact inner-product ranking, ties by position, as the app does.
+    indices = np.argsort(-(query_vectors @ index.T), axis=1, kind="stable")[:, :pool]
 
     # The app searches with "hybrid"; the other two show what each half contributes.
     rankers = {
@@ -233,9 +229,8 @@ def evaluate_answers(
 ) -> dict:
     judge_model = judge_model or settings.judge_model
     chunks = load_chunks(chunk_size, overlap, corpus_dir)
-    # search_notes reads indexes through this cache, so the agent searches the eval
-    # corpus without touching data/projects.
-    search._cache[EVAL_PROJECT_ID] = (build_index(chunks, cache), chunks)
+    # The agent searches the eval corpus from memory, without a database.
+    search.use_memory_index(EVAL_PROJECT_ID, build_index(chunks, cache), chunks)
 
     rows = []
     for q in [q for _ in range(repeats) for q in questions]:

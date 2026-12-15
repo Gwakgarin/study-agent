@@ -1,8 +1,47 @@
 """Shared fixtures: fake OpenAI client so tests never hit the network or need an API key."""
 
+import os
 from types import SimpleNamespace
+from urllib.parse import urlsplit, urlunsplit
 
+import psycopg
 import pytest
+from psycopg import sql
+from pydantic import SecretStr
+
+from src import db, search
+from src.config import settings
+
+# Never DATABASE_URL: the tests empty every table, so they only run against a local throwaway server.
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "postgresql://recap:recap@localhost:5544/recap_test")
+settings.database_url = SecretStr(TEST_DATABASE_URL)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def test_database():
+    """Refuse anything but a local server, and create the test database on first use."""
+    url = urlsplit(TEST_DATABASE_URL)
+    if url.hostname not in ("localhost", "127.0.0.1"):
+        pytest.exit(f"TEST_DATABASE_URL must be local, not {url.hostname}")
+    name = url.path.lstrip("/")
+    with psycopg.connect(urlunsplit(url._replace(path="/postgres")), autocommit=True) as conn:
+        if not conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone():
+            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+
+
+@pytest.fixture(autouse=True)
+def clean_database(test_database, monkeypatch):
+    monkeypatch.setattr(settings, "database_url", SecretStr(TEST_DATABASE_URL))
+    with db.connect() as conn:
+        tables = conn.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'").fetchall()
+        conn.execute("TRUNCATE " + ", ".join(t[0] for t in tables) + " RESTART IDENTITY CASCADE")
+    search._cache.clear()
+    search._memory.clear()
+
+
+def pad(vector):
+    """Fake embeddings only fill the first few of the column's dimensions."""
+    return list(vector) + [0.0] * (db.EMBEDDING_DIM - len(vector))
 
 
 class FakeEmbeddings:
@@ -14,7 +53,7 @@ class FakeEmbeddings:
     def create(self, model, input):
         self.calls.append(input)
         data = [
-            SimpleNamespace(embedding=self.vectors_by_text.get(text, [0.0] * self.default_dim))
+            SimpleNamespace(embedding=pad(self.vectors_by_text.get(text, [0.0] * self.default_dim)))
             for text in input
         ]
         return SimpleNamespace(data=data)

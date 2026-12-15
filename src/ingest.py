@@ -1,19 +1,18 @@
-"""Load a project's notes, chunk them, embed with OpenAI, and build its FAISS index."""
+"""Read uploaded notes, chunk them, embed with OpenAI, and store them for search."""
 
 import hashlib
-import json
+import io
 import re
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-import faiss
 import numpy as np
 from openai import OpenAI
 from pypdf import PdfReader
 
+from src import db
 from src.config import settings
-from src.projects import index_dir, notes_dir
 
 EMBEDDING_MODEL = settings.embedding_model
 CHUNK_SIZE = settings.chunk_size
@@ -48,9 +47,9 @@ _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _DOCX_HEADING = re.compile(r"^heading\s*(\d)$", re.IGNORECASE)
 
 
-def _docx_to_markdown(path: Path) -> str:
+def _docx_to_markdown(data: bytes) -> str:
     """Paragraph text from word/document.xml, with Word headings turned into '#' lines."""
-    with zipfile.ZipFile(path) as archive:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
         info = archive.getinfo("word/document.xml")
         if info.file_size > MAX_DOCX_XML_BYTES:
             raise ValueError("문서가 너무 커서 읽을 수 없어요.")
@@ -67,14 +66,19 @@ def _docx_to_markdown(path: Path) -> str:
     return "\n".join(lines)
 
 
-def load_text(path: Path) -> str:
-    suffix = path.suffix.lower()
+def read_note(name: str, data: bytes) -> str:
+    """The text of one note file; the name's suffix says how to read it."""
+    suffix = Path(name).suffix.lower()
     if suffix == ".pdf":
-        reader = PdfReader(str(path))
+        reader = PdfReader(io.BytesIO(data))
         return "\n".join(page.extract_text() or "" for page in reader.pages)
     if suffix == ".docx":
-        return _docx_to_markdown(path)
-    return path.read_text(encoding="utf-8")
+        return _docx_to_markdown(data)
+    return data.decode("utf-8")
+
+
+def load_text(path: Path) -> str:
+    return read_note(path.name, path.read_bytes())
 
 
 def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
@@ -170,72 +174,99 @@ def embed_chunks(chunks: list[str]) -> np.ndarray:
     return np.array(vectors, dtype="float32")
 
 
-def _embedding_key(text: str) -> str:
+def normalize(vectors: np.ndarray) -> np.ndarray:
+    """Scale each row to length 1, so an inner product is a cosine similarity."""
+    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+    return (vectors / np.where(norms == 0, 1, norms)).astype("float32")
+
+
+def embedding_key(text: str) -> str:
     return hashlib.sha1(f"{EMBEDDING_MODEL}\n{text}".encode()).hexdigest()
 
 
-def _load_vector_cache(path: Path) -> dict[str, np.ndarray]:
-    if not path.exists():
-        return {}
-    try:
-        with np.load(path) as data:
-            return dict(zip(data["keys"].tolist(), data["vectors"]))
-    except (OSError, ValueError, KeyError):
-        return {}
+class NoTextError(ValueError):
+    """Nothing readable was found; the message is safe to show to the user."""
 
 
-def embed_with_cache(texts: list[str], cache_path: Path) -> np.ndarray:
-    """Embed texts, paying only for ones not embedded before (same text + model).
+def _chunk_note(name: str, data: bytes) -> list[dict]:
+    # Postgres text cannot hold NUL, which some PDFs produce.
+    text = read_note(name, data).replace("\x00", "")
+    return [{"chunk_index": i, **chunk} for i, chunk in enumerate(chunk_document(text))]
 
-    Adding one note to a subject re-embeds just that note's chunks. The cache is rewritten
-    to hold exactly the current texts, so edited or deleted notes don't pile up.
-    """
-    cached = _load_vector_cache(cache_path)
-    keys = [_embedding_key(t) for t in texts]
-    missing = list(dict.fromkeys(k for k in keys if k not in cached))
+
+def _vectors_for(project_id: str, texts: list[str]) -> list[np.ndarray]:
+    """Embed texts, paying only for ones this subject has not embedded before (same text + model)."""
+    keys = [embedding_key(t) for t in texts]
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT embedding_key, embedding FROM chunks WHERE project_id = %s AND embedding_key = ANY(%s)",
+            (project_id, keys),
+        ).fetchall()
+    known = dict(rows)
+    missing = list(dict.fromkeys(k for k in keys if k not in known))
     if missing:
         by_key = dict(zip(keys, texts))
-        fresh = embed_chunks([by_key[k] for k in missing])
-        faiss.normalize_L2(fresh)
-        cached.update(zip(missing, fresh))
-
-    vectors = np.array([cached[k] for k in keys], dtype="float32")
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    unique = list(dict.fromkeys(keys))
-    np.savez(cache_path, keys=np.array(unique), vectors=np.array([cached[k] for k in unique], dtype="float32"))
-    return vectors
+        known.update(zip(missing, normalize(embed_chunks([by_key[k] for k in missing]))))
+    return [known[k] for k in keys]
 
 
-def build_index(project_id: str) -> None:
-    notes_path = notes_dir(project_id)
-    source_paths = sorted(p for p in notes_path.rglob("*") if p.suffix.lower() in SUPPORTED_SUFFIXES)
-    if not source_paths:
-        raise SystemExit(f"No notes found in {notes_path} — add PDF/Markdown/text files first.")
+def add_notes(project_id: str, files: list[tuple[str, bytes]]) -> int:
+    """Store notes (replacing ones with the same name) with their chunks and vectors.
 
-    metadata = []
-    for path in source_paths:
-        for i, chunk in enumerate(chunk_document(load_text(path))):
-            metadata.append({"source": path.name, "chunk_index": i, **chunk})
-    if not metadata:
-        raise SystemExit("노트에서 읽을 수 있는 글자를 찾지 못했어요. 스캔한 이미지 PDF는 아직 지원하지 않아요.")
+    Embedding happens first and everything is written in one transaction, so a failed
+    upload leaves the subject as it was. Returns the number of chunks written.
+    """
+    files = list(dict(files).items())
+    chunked = [(name, data, _chunk_note(name, data)) for name, data in files]
+    entries = [c for _, _, chunks in chunked for c in chunks]
+    if not entries:
+        with db.connect() as conn:
+            others = conn.execute(
+                "SELECT COUNT(*) FROM chunks JOIN notes ON notes.id = chunks.note_id"
+                " WHERE chunks.project_id = %s AND NOT notes.name = ANY(%s)",
+                (project_id, [name for name, _ in files]),
+            ).fetchone()[0]
+        if not others:
+            raise NoTextError("노트에서 읽을 수 있는 글자를 찾지 못했어요. 스캔한 이미지 PDF는 아직 지원하지 않아요.")
 
-    index_path = index_dir(project_id)
-    vectors = embed_with_cache([embedding_text(m) for m in metadata], index_path / "embeddings.npz")
+    texts = [embedding_text(c) for c in entries]
+    vectors = iter(_vectors_for(project_id, texts) if texts else [])
 
-    index = faiss.IndexFlatIP(vectors.shape[1])
-    index.add(vectors)
-
-    faiss.write_index(index, str(index_path / "notes.index"))
-    (index_path / "metadata.json").write_text(
-        json.dumps(metadata, ensure_ascii=False, indent=2)
-    )
-
-    print(f"Indexed {len(metadata)} chunks from {len(source_paths)} files.")
+    with db.transaction() as conn:
+        for name, data, chunks in chunked:
+            note_id = conn.execute(
+                "INSERT INTO notes (project_id, name, content) VALUES (%s, %s, %s)"
+                " ON CONFLICT (project_id, name) DO UPDATE SET content = excluded.content"
+                " RETURNING id",
+                (project_id, name, data),
+            ).fetchone()[0]
+            conn.execute("DELETE FROM chunks WHERE note_id = %s", (note_id,))
+            rows = [
+                (
+                    note_id,
+                    project_id,
+                    chunk["chunk_index"],
+                    chunk.get("section", ""),
+                    chunk["text"],
+                    embedding_key(embedding_text(chunk)),
+                    next(vectors),
+                )
+                for chunk in chunks
+            ]
+            # Sent in one batch: a row at a time would be a network round trip per chunk.
+            with conn.cursor() as cursor:
+                cursor.executemany(
+                    "INSERT INTO chunks (note_id, project_id, chunk_index, section, text, embedding_key, embedding)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    rows,
+                )
+    return len(entries)
 
 
 if __name__ == "__main__":
     import sys
 
-    if len(sys.argv) != 2:
-        raise SystemExit("Usage: python -m src.ingest <project_id>")
-    build_index(sys.argv[1])
+    if len(sys.argv) < 3:
+        raise SystemExit("Usage: python -m src.ingest <project_id> <note file> [<note file> ...]")
+    count = add_notes(sys.argv[1], [(Path(p).name, Path(p).read_bytes()) for p in sys.argv[2:]])
+    print(f"Indexed {count} chunks from {len(sys.argv) - 2} files.")

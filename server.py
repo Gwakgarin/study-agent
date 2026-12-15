@@ -4,7 +4,6 @@ import base64
 import json
 import re
 import secrets
-import shutil
 import uuid
 import zipfile
 from contextlib import asynccontextmanager
@@ -23,7 +22,7 @@ from openai import (
 )
 from pydantic import BaseModel
 
-from src import auth, display, ingest, projects, quizzes, reqlog, search, usage, webnote
+from src import auth, display, ingest, notes, projects, quizzes, reqlog, search, usage, webnote
 from src.agent import ToolLoopError, new_conversation, run_turn, run_turn_stream
 from src.config import settings
 from src.sessions import get_project_id, load_session, save_session
@@ -238,7 +237,7 @@ def create_project(req: CreateProjectRequest, user: dict = Depends(current_user)
 @app.get("/api/projects")
 def list_projects(user: dict = Depends(current_user)):
     return [
-        {**_project_view(p), "notes": len(_note_counts(p["id"])), **project_stats(p["id"])}
+        {**_project_view(p), "notes": len(notes.chunk_counts(p["id"])), **project_stats(p["id"])}
         for p in projects.list_projects(user["id"])
     ]
 
@@ -255,12 +254,10 @@ def create_sample_project(user: dict = Depends(current_user)):
             return _project_view(existing)
 
     project = projects.create_project(SAMPLE_PROJECT_NAME, user["id"])
-    notes_dir = projects.notes_dir(project["id"])
-    notes_dir.mkdir(parents=True, exist_ok=True)
-    for note in sorted(SAMPLE_NOTES_DIR.glob("*.md")):
-        shutil.copyfile(note, notes_dir / note.name)
     try:
-        ingest.build_index(project["id"])
+        ingest.add_notes(
+            project["id"], [(p.name, p.read_bytes()) for p in sorted(SAMPLE_NOTES_DIR.glob("*.md"))]
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=502, detail="샘플 노트를 준비하지 못했어요. 잠시 후 다시 시도해주세요."
@@ -461,40 +458,22 @@ def weak_topics(project_id: str, user: dict = Depends(current_user)):
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-def _note_counts(project_id: str) -> list[dict]:
-    metadata_path = projects.index_dir(project_id) / "metadata.json"
-    if not metadata_path.exists():
-        return []
-
-    metadata = json.loads(metadata_path.read_text())
-    counts: dict[str, int] = {}
-    for entry in metadata:
-        counts[entry["source"]] = counts.get(entry["source"], 0) + 1
-    return [{"source": source, "chunks": count} for source, count in sorted(counts.items())]
-
-
 @app.get("/api/notes")
 def list_notes(project_id: str, user: dict = Depends(current_user)):
     owned_project(project_id, user)
-    return _note_counts(project_id)
+    return notes.chunk_counts(project_id)
 
 
 def _store_notes(project_id: str, items: list[tuple[str, bytes]]) -> list[dict]:
-    """Save notes into the subject, rebuild its index, and return the updated note list."""
-    notes_dir = projects.notes_dir(project_id)
-    existing = {p.name for p in notes_dir.iterdir()} if notes_dir.is_dir() else set()
-    if len(existing | {name for name, _ in items}) > settings.max_notes_per_project:
+    """Save notes into the subject, index them, and return the updated note list."""
+    if len(notes.names(project_id) | {name for name, _ in items}) > settings.max_notes_per_project:
         raise HTTPException(
             status_code=400, detail=f"과목당 노트는 {settings.max_notes_per_project}개까지 올릴 수 있어요."
         )
 
-    notes_dir.mkdir(parents=True, exist_ok=True)
-    for name, data in items:
-        (notes_dir / name).write_bytes(data)
-
     try:
-        ingest.build_index(project_id)
-    except SystemExit as exc:
+        ingest.add_notes(project_id, items)
+    except ingest.NoTextError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (ValueError, zipfile.BadZipFile) as exc:
         raise HTTPException(
@@ -502,7 +481,7 @@ def _store_notes(project_id: str, items: list[tuple[str, bytes]]) -> list[dict]:
         ) from exc
 
     search.invalidate(project_id)
-    return _note_counts(project_id)
+    return notes.chunk_counts(project_id)
 
 
 @app.post("/api/notes")

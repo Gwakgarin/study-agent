@@ -1,4 +1,6 @@
 -r requirements.txt
+# Only to read the FAISS indexes of the old layout: scripts/migrate_to_postgres.py and the benchmark.
+faiss-cpu
 pytest
 pytest-mock
 ruff

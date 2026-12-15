@@ -1,11 +1,9 @@
-import json
 import zipfile
 
-import faiss
-import numpy as np
 import pytest
 
-from src import ingest, projects
+from src import db, ingest, notes, projects
+from tests.conftest import pad
 
 
 def test_chunk_text_splits_with_overlap():
@@ -42,99 +40,141 @@ def test_embed_chunks_calls_client_and_returns_float32_array(monkeypatch, fake_o
     vectors = ingest.embed_chunks(["hello"])
 
     assert vectors.dtype.name == "float32"
-    assert vectors.tolist() == [[1.0, 2.0]]
+    assert vectors.tolist() == [pad([1.0, 2.0])]
     assert fake_client.embeddings.calls == [["hello"]]
 
 
-def test_build_index_writes_index_and_metadata(tmp_path, monkeypatch, fake_openai_factory):
-    monkeypatch.setattr(projects, "PROJECTS_ROOT", tmp_path / "projects")
-    notes_path = projects.notes_dir("p1")
-    notes_path.mkdir(parents=True)
-    (notes_path / "a.md").write_text("first note content", encoding="utf-8")
-    (notes_path / "ignored.png").write_bytes(b"not text")
-
-    fake_client = fake_openai_factory(vectors_by_text={"first note content": [1.0, 0.0]})
-    monkeypatch.setattr(ingest, "get_client", lambda: fake_client)
-
-    ingest.build_index("p1")
-
-    index_path = projects.index_dir("p1")
-    assert (index_path / "notes.index").exists()
-    metadata = json.loads((index_path / "metadata.json").read_text())
-    assert metadata == [{"source": "a.md", "chunk_index": 0, "section": "", "text": "first note content"}]
-
-    index = faiss.read_index(str(index_path / "notes.index"))
-    assert index.ntotal == 1
+def _project():
+    return projects.create_project("SQLD", "u1")["id"]
 
 
-def test_build_index_raises_when_no_notes(tmp_path, monkeypatch):
-    monkeypatch.setattr(projects, "PROJECTS_ROOT", tmp_path / "projects")
-    projects.notes_dir("empty-project").mkdir(parents=True)
-
-    try:
-        ingest.build_index("empty-project")
-        assert False, "expected SystemExit"
-    except SystemExit as exc:
-        assert "No notes found" in str(exc)
+def _chunks(project_id):
+    with db.connect() as conn:
+        return conn.execute(
+            "SELECT notes.name, chunks.chunk_index, chunks.section, chunks.text FROM chunks"
+            " JOIN notes ON notes.id = chunks.note_id WHERE chunks.project_id = %s ORDER BY notes.name, chunk_index",
+            (project_id,),
+        ).fetchall()
 
 
-def test_build_index_raises_when_notes_have_no_readable_text(tmp_path, monkeypatch):
-    monkeypatch.setattr(projects, "PROJECTS_ROOT", tmp_path / "projects")
-    notes_path = projects.notes_dir("p1")
-    notes_path.mkdir(parents=True)
-    (notes_path / "blank.md").write_text("   \n\n", encoding="utf-8")
+def test_add_notes_stores_the_file_and_its_chunks(monkeypatch, fake_openai_factory):
+    client = fake_openai_factory(vectors_by_text={"first note content": [3.0, 4.0]})
+    monkeypatch.setattr(ingest, "get_client", lambda: client)
+    project_id = _project()
 
-    with pytest.raises(SystemExit, match="읽을 수 있는 글자"):
-        ingest.build_index("p1")
+    assert ingest.add_notes(project_id, [("a.md", b"first note content")]) == 1
+
+    assert _chunks(project_id) == [("a.md", 0, "", "first note content")]
+    with db.connect() as conn:
+        vector = conn.execute("SELECT embedding FROM chunks").fetchone()[0]
+    # Stored normalized, so an inner product is a cosine similarity.
+    assert vector.to_list()[:2] == pytest.approx([0.6, 0.8])
 
 
-def test_build_index_indexes_docx_notes(tmp_path, monkeypatch, fake_openai_factory):
-    monkeypatch.setattr(projects, "PROJECTS_ROOT", tmp_path / "projects")
-    notes_path = projects.notes_dir("p1")
-    notes_path.mkdir(parents=True)
-    _write_docx(notes_path / "lecture.docx", [("Heading1", "정규화"), (None, "이상 현상을 줄이는 과정")])
+def test_add_notes_raises_when_notes_have_no_readable_text():
+    project_id = _project()
+
+    with pytest.raises(ingest.NoTextError, match="읽을 수 있는 글자"):
+        ingest.add_notes(project_id, [("blank.md", b"   \n\n")])
+
+    assert notes.names(project_id) == set()
+
+
+def test_add_notes_reads_docx(tmp_path, monkeypatch, fake_openai_factory):
+    _write_docx(tmp_path / "lecture.docx", [("Heading1", "정규화"), (None, "이상 현상을 줄이는 과정")])
     monkeypatch.setattr(ingest, "get_client", lambda: fake_openai_factory())
+    project_id = _project()
 
-    ingest.build_index("p1")
+    ingest.add_notes(project_id, [("lecture.docx", (tmp_path / "lecture.docx").read_bytes())])
 
-    metadata = json.loads((projects.index_dir("p1") / "metadata.json").read_text())
-    assert metadata == [
-        {"source": "lecture.docx", "chunk_index": 0, "section": "정규화", "text": "이상 현상을 줄이는 과정"}
-    ]
+    assert _chunks(project_id) == [("lecture.docx", 0, "정규화", "이상 현상을 줄이는 과정")]
 
 
-def test_build_index_reuses_embeddings_for_unchanged_chunks(tmp_path, monkeypatch, fake_openai_factory):
-    monkeypatch.setattr(projects, "PROJECTS_ROOT", tmp_path / "projects")
-    notes_path = projects.notes_dir("p1")
-    notes_path.mkdir(parents=True)
-    (notes_path / "a.md").write_text("## A\nfirst", encoding="utf-8")
+def test_add_notes_strips_nul_characters(monkeypatch, fake_openai_factory):
+    monkeypatch.setattr(ingest, "get_client", lambda: fake_openai_factory())
+    project_id = _project()
+
+    ingest.add_notes(project_id, [("a.txt", b"be\x00fore")])
+
+    assert _chunks(project_id)[0][3] == "before"
+
+
+def test_add_notes_reuses_embeddings_for_unchanged_chunks(monkeypatch, fake_openai_factory):
     client = fake_openai_factory()
     monkeypatch.setattr(ingest, "get_client", lambda: client)
+    project_id = _project()
 
-    ingest.build_index("p1")
-    (notes_path / "b.md").write_text("## B\nsecond", encoding="utf-8")
-    ingest.build_index("p1")
+    ingest.add_notes(project_id, [("a.md", b"## A\nfirst")])
+    ingest.add_notes(project_id, [("b.md", b"## B\nsecond")])
+    ingest.add_notes(project_id, [("a.md", b"## A\nfirst")])
 
-    # a.md was embedded once; the second build only paid for b.md.
+    # Each text was paid for once, and re-uploading a note did not duplicate its chunks.
     assert client.embeddings.calls == [["A\nfirst"], ["B\nsecond"]]
-    index = faiss.read_index(str(projects.index_dir("p1") / "notes.index"))
-    assert index.ntotal == 2
+    assert [row[0] for row in _chunks(project_id)] == ["a.md", "b.md"]
 
 
-def test_build_index_drops_embeddings_of_deleted_notes_from_the_cache(tmp_path, monkeypatch, fake_openai_factory):
-    monkeypatch.setattr(projects, "PROJECTS_ROOT", tmp_path / "projects")
-    notes_path = projects.notes_dir("p1")
-    notes_path.mkdir(parents=True)
-    (notes_path / "a.md").write_text("first", encoding="utf-8")
-    (notes_path / "b.md").write_text("second", encoding="utf-8")
+def test_a_failed_upload_leaves_the_subject_as_it_was(monkeypatch, fake_openai_factory):
     monkeypatch.setattr(ingest, "get_client", lambda: fake_openai_factory())
-    ingest.build_index("p1")
+    project_id = _project()
+    ingest.add_notes(project_id, [("a.md", b"first")])
 
-    (notes_path / "b.md").unlink()
-    ingest.build_index("p1")
+    def down():
+        raise RuntimeError("embeddings down")
 
-    with np.load(projects.index_dir("p1") / "embeddings.npz") as cache:
-        assert len(cache["keys"]) == 1
+    monkeypatch.setattr(ingest, "get_client", down)
+    with pytest.raises(RuntimeError):
+        ingest.add_notes(project_id, [("a.md", b"changed"), ("b.md", b"second")])
+
+    assert _chunks(project_id) == [("a.md", 0, "", "first")]
+    assert notes.names(project_id) == {"a.md"}
+
+
+def _counts():
+    with db.connect() as conn:
+        return tuple(conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("notes", "chunks"))
+
+
+def test_deleting_a_note_removes_its_chunks_and_vectors(monkeypatch, fake_openai_factory):
+    monkeypatch.setattr(ingest, "get_client", lambda: fake_openai_factory())
+    project_id = _project()
+    ingest.add_notes(project_id, [("a.md", b"first"), ("b.md", b"second")])
+
+    assert notes.delete(project_id, "b.md") is True
+
+    assert _counts() == (1, 1)
+    assert [row[0] for row in _chunks(project_id)] == ["a.md"]
+    assert notes.delete(project_id, "b.md") is False
+
+
+def test_note_deletion_is_one_transaction(monkeypatch, fake_openai_factory):
+    """A rollback brings back the note and its vectors together; a commit removes both together."""
+    monkeypatch.setattr(ingest, "get_client", lambda: fake_openai_factory())
+    project_id = _project()
+    ingest.add_notes(project_id, [("a.md", b"first")])
+
+    class Abort(Exception):
+        pass
+
+    with pytest.raises(Abort), db.transaction() as conn:
+        conn.execute("DELETE FROM notes WHERE project_id = %s", (project_id,))
+        # Inside the transaction the chunks are already gone...
+        assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
+        # ...while another connection still sees note and vector both.
+        assert _counts() == (1, 1)
+        raise Abort
+
+    assert _counts() == (1, 1)
+
+
+def test_deleting_a_subject_removes_its_notes_and_vectors(monkeypatch, fake_openai_factory):
+    monkeypatch.setattr(ingest, "get_client", lambda: fake_openai_factory())
+    project_id = _project()
+    ingest.add_notes(project_id, [("a.md", b"first")])
+
+    with db.connect() as conn:
+        conn.execute("DELETE FROM projects WHERE id = %s", (project_id,))
+
+    assert _counts() == (0, 0)
 
 
 def test_embed_chunks_sends_large_inputs_in_batches(monkeypatch, fake_openai_factory):

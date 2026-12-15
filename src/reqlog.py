@@ -10,48 +10,14 @@ another database without changes.
 import hashlib
 import json
 import logging
-import sqlite3
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from src import db
 from src.config import settings
 
-DB_PATH = settings.db_path
 log = logging.getLogger(__name__)
-
-
-def get_connection() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS request_log (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            created_at TEXT NOT NULL,
-            user_hash TEXT NOT NULL,
-            is_guest INTEGER NOT NULL,
-            project_id TEXT NOT NULL,
-            session_id TEXT NOT NULL,
-            endpoint TEXT NOT NULL,
-            question TEXT NOT NULL,
-            searches TEXT NOT NULL,
-            gate TEXT NOT NULL,
-            llm_calls TEXT NOT NULL,
-            input_tokens INTEGER NOT NULL,
-            cached_input_tokens INTEGER NOT NULL,
-            output_tokens INTEGER NOT NULL,
-            cost_usd REAL NOT NULL,
-            latency_ms INTEGER NOT NULL,
-            first_token_ms INTEGER,
-            status TEXT NOT NULL,
-            error TEXT
-        )
-        """
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS request_log_created ON request_log (created_at)")
-    conn.execute("CREATE INDEX IF NOT EXISTS request_log_user ON request_log (user_hash, created_at)")
-    return conn
 
 
 def chunk_id(source: str, index: int, text: str) -> str:
@@ -149,20 +115,19 @@ class Trace:
         output_tokens = sum(c["output_tokens"] for c in self.llm_calls)
         cost = sum(c["cost_usd"] for c in self.llm_calls)
         now = _now()
-        conn = get_connection()
-        with conn:
+        with db.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO request_log (
                     created_at, user_hash, is_guest, project_id, session_id, endpoint, question,
                     searches, gate, llm_calls, input_tokens, cached_input_tokens, output_tokens,
                     cost_usd, latency_ms, first_token_ms, status, error
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
-                    now.isoformat(),
+                    now,
                     hash_user(self.user_id),
-                    int(self.is_guest),
+                    bool(self.is_guest),
                     self.project_id,
                     self.session_id,
                     self.endpoint,
@@ -181,55 +146,45 @@ class Trace:
                 ),
             )
             _purge(conn, now)
-        conn.close()
 
 
-def _purge(conn: sqlite3.Connection, now: datetime) -> int:
+def _purge(conn, now: datetime) -> int:
     cutoff = now - timedelta(days=settings.request_log_retention_days)
-    return conn.execute("DELETE FROM request_log WHERE created_at < ?", (cutoff.isoformat(),)).rowcount
+    return conn.execute("DELETE FROM request_log WHERE created_at < %s", (cutoff,)).rowcount
 
 
 def purge_expired() -> int:
     """Delete rows past the retention period. Runs at server start and on every new row,
     so old rows go even on a day nobody chats once the server wakes up."""
-    conn = get_connection()
-    with conn:
-        removed = _purge(conn, _now())
-    conn.close()
-    return removed
+    with db.connect() as conn:
+        return _purge(conn, _now())
 
 
 def delete_user(user_id: str) -> int:
     """Delete every logged request of one account, for a deletion request."""
-    conn = get_connection()
-    with conn:
-        removed = conn.execute("DELETE FROM request_log WHERE user_hash = ?", (hash_user(user_id),)).rowcount
-    conn.close()
-    return removed
+    with db.connect() as conn:
+        return conn.execute("DELETE FROM request_log WHERE user_hash = %s", (hash_user(user_id),)).rowcount
 
 
-def _day_ago() -> str:
+def _day_ago() -> datetime:
     # A rolling 24 hours, like the other limits in src/usage.py, so no time zone decides when it resets.
-    return (_now() - timedelta(days=1)).isoformat()
+    return _now() - timedelta(days=1)
 
 
 def requests_today(user_id: str) -> int:
-    conn = get_connection()
-    count = conn.execute(
-        "SELECT COUNT(*) FROM request_log WHERE user_hash = ? AND created_at >= ?",
-        (hash_user(user_id), _day_ago()),
-    ).fetchone()[0]
-    conn.close()
-    return count
+    with db.connect() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM request_log WHERE user_hash = %s AND created_at >= %s",
+            (hash_user(user_id), _day_ago()),
+        ).fetchone()[0]
 
 
 def cost_today() -> float:
-    conn = get_connection()
-    total = conn.execute(
-        "SELECT COALESCE(SUM(cost_usd), 0) FROM request_log WHERE created_at >= ?",
-        (_day_ago(),),
-    ).fetchone()[0]
-    conn.close()
+    with db.connect() as conn:
+        total = conn.execute(
+            "SELECT COALESCE(SUM(cost_usd), 0) FROM request_log WHERE created_at >= %s",
+            (_day_ago(),),
+        ).fetchone()[0]
     return float(total)
 
 
@@ -240,9 +195,7 @@ if __name__ == "__main__":
 
     if len(sys.argv) != 3 or sys.argv[1] != "delete":
         raise SystemExit("Usage: python -m src.reqlog delete <username>")
-    conn = auth.get_connection()
-    row = conn.execute("SELECT id FROM users WHERE username = ?", (sys.argv[2],)).fetchone()
-    conn.close()
-    if row is None:
+    found = auth.find_user_id(sys.argv[2])
+    if found is None:
         raise SystemExit(f"No user named {sys.argv[2]}")
-    print(f"Deleted {delete_user(row[0])} logged request(s) of {sys.argv[2]}.")
+    print(f"Deleted {delete_user(found)} logged request(s) of {sys.argv[2]}.")

@@ -10,9 +10,11 @@ study-agent/
 │   ├── tools.py                 # OpenAI function-calling 스키마 + 구현
 │   ├── gate.py                  # 검색한 조각으로 답할 수 있는지 판단
 │   ├── refusal.py               # "노트에 없어요" 뒤에 붙는 일반 지식 설명 잘라내기
-│   ├── ingest.py                # 노트 읽기(PDF·docx·MD·TXT) → 제목 단위 분할 → 임베딩 → FAISS
+│   ├── db.py                    # Postgres 연결 풀과 스키마
+│   ├── notes.py                 # 노트 목록·삭제 (조각과 벡터까지)
+│   ├── ingest.py                # 노트 읽기(PDF·docx·MD·TXT) → 제목 단위 분할 → 임베딩 → Postgres 저장
 │   ├── webnote.py               # 공개 웹 페이지를 노트로 (사설·루프백 주소 차단)
-│   ├── search.py                # FAISS 검색 + 하이브리드 순위 (프로젝트별 캐시)
+│   ├── search.py                # pgvector 정확 검색 + 하이브리드 순위 (과목별 캐시)
 │   ├── hybrid.py                # BM25와 순위 결합(RRF)
 │   ├── tracker.py               # 정답/오답 기록 + SM-2 간이 복습 스케줄
 │   ├── auth.py                  # 회원가입·로그인·게스트 (scrypt 해시, 세션 토큰)
@@ -28,14 +30,14 @@ study-agent/
 │       ├── pages/                # Landing, Login, Projects, ChatApp
 │       └── components/           # ChatWindow, ChatMessage, QuizCard, Sources, Sidebar, SaveProgress, Logo
 ├── eval/                        # RAG 품질 평가 (SQLD 노트 6개, 질문 102개, 품질 기준)
-├── tests/                       # pytest (194개 테스트, 17개 모듈)
-├── data/                        # SQLite DB, 프로젝트별 노트/인덱스 (gitignored)
+├── tests/                       # pytest (256개 테스트, 21개 모듈)
+├── data/                        # 예전 SQLite/FAISS 데이터 (gitignored, 되돌릴 때만 사용)
 └── .github/workflows/            # CI: ruff + pytest + 프론트 빌드 / 평가 품질 게이트
 ```
 
 ## 데이터 모델
 
-SQLite(`data/tracker.db`)에 사용자, 과목, 퀴즈 답변 기록, 복습 스케줄, 대화를 저장합니다. 과목은 `user_id`로 사용자에게 속하고, 모든 API는 요청한 사용자가 그 과목의 주인인지 확인합니다. 비밀번호는 scrypt 해시로, 로그인 토큰과 게스트 생성 IP는 SHA-256 해시로만 저장합니다.
+Postgres 하나에 사용자, 과목, 퀴즈 답변 기록, 복습 스케줄, 대화, 요청 로그, 노트 원본과 조각·벡터를 저장합니다. 노트나 과목을 지우면 조각과 벡터도 같은 트랜잭션에서 지워집니다 (`ON DELETE CASCADE`). 과목은 `user_id`로 사용자에게 속하고, 모든 API는 요청한 사용자가 그 과목의 주인인지 확인합니다. 비밀번호는 scrypt 해시로, 로그인 토큰과 게스트 생성 IP는 SHA-256 해시로만 저장합니다.
 
 ```mermaid
 erDiagram
@@ -44,6 +46,23 @@ erDiagram
     PROJECTS ||--o{ ANSWERS : ""
     PROJECTS ||--o{ SCHEDULE : ""
     PROJECTS ||--o{ SESSIONS : ""
+    PROJECTS ||--o{ NOTES : ""
+    NOTES ||--o{ CHUNKS : ""
+
+    NOTES {
+        int id PK
+        string project_id FK
+        string name
+        bytes content
+    }
+    CHUNKS {
+        int id PK
+        int note_id FK
+        int chunk_index
+        string section
+        string text
+        vector embedding
+    }
 
     USERS {
         string id PK

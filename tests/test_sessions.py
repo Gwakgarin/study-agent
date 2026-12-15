@@ -1,11 +1,5 @@
-import pytest
 
 from src import sessions
-
-
-@pytest.fixture(autouse=True)
-def isolated_db(tmp_path, monkeypatch):
-    monkeypatch.setattr(sessions, "DB_PATH", tmp_path / "sessions.db")
 
 
 def test_load_session_returns_none_when_missing():

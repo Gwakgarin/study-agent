@@ -1,11 +1,6 @@
 import pytest
 
-from src import tracker
-
-
-@pytest.fixture(autouse=True)
-def isolated_db(tmp_path, monkeypatch):
-    monkeypatch.setattr(tracker, "DB_PATH", tmp_path / "tracker.db")
+from src import db, tracker
 
 
 def test_get_weak_topics_empty_when_no_answers():
@@ -123,14 +118,11 @@ def test_weak_topics_are_scoped_to_project():
 
 def _mark_due_now(project_id: str, topic: str):
     """Force a schedule row's next_review_at into the past, as if its interval had elapsed."""
-    conn = tracker.get_connection()
-    with conn:
+    with db.connect() as conn:
         conn.execute(
-            "UPDATE schedule SET next_review_at = datetime('now', '-1 day') "
-            "WHERE project_id = ? AND topic = ?",
+            "UPDATE schedule SET next_review_at = now() - interval '1 day' WHERE project_id = %s AND topic = %s",
             (project_id, topic),
         )
-    conn.close()
 
 
 def test_due_topics_empty_before_any_answers():
@@ -162,14 +154,10 @@ def test_correct_answer_pushes_next_review_further_out_than_wrong_answer():
     tracker.record_answer("p1", "correct-topic", True)
     tracker.record_answer("p1", "wrong-topic", False)
 
-    conn = tracker.get_connection()
-    row = conn.execute(
-        "SELECT interval_days FROM schedule WHERE project_id = 'p1' AND topic = 'correct-topic'"
-    ).fetchone()
-    wrong_row = conn.execute(
-        "SELECT interval_days FROM schedule WHERE project_id = 'p1' AND topic = 'wrong-topic'"
-    ).fetchone()
-    conn.close()
+    query = "SELECT interval_days FROM schedule WHERE project_id = 'p1' AND topic = %s"
+    with db.connect() as conn:
+        row = conn.execute(query, ("correct-topic",)).fetchone()
+        wrong_row = conn.execute(query, ("wrong-topic",)).fetchone()
 
     assert row[0] > 1
     assert wrong_row[0] == 1

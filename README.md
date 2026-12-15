@@ -13,7 +13,7 @@
 ![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat&logo=fastapi&logoColor=white)
 ![OpenAI](https://img.shields.io/badge/OpenAI-412991?style=flat&logo=openai&logoColor=white)
-![FAISS](https://img.shields.io/badge/FAISS-vector%20search-4B8BBE?style=flat)
+![pgvector](https://img.shields.io/badge/PostgreSQL-pgvector-4B8BBE?style=flat)
 ![React](https://img.shields.io/badge/React-18-61DAFB?style=flat&logo=react&logoColor=black)
 
 </div>
@@ -123,11 +123,11 @@ flowchart LR
 
 | 영역 | 기술 |
 |---|---|
-| Backend | Python 3.13 · FastAPI · SQLite |
+| Backend | Python 3.13 · FastAPI · PostgreSQL |
 | LLM | OpenAI `gpt-6-luna` (답변, 퀴즈, 답변 가능 여부 확인), 평가 채점 `gpt-4o` |
-| 검색 | FAISS + BM25 (RRF), 임베딩 `text-embedding-3-small` |
+| 검색 | pgvector 정확 검색 + BM25 (RRF), 임베딩 `text-embedding-3-small` |
 | Frontend | React 18 · Vite |
-| 배포·품질 | Docker · Fly.io · Ruff · pytest 251개 · GitHub Actions |
+| 배포·품질 | Docker · Fly.io · Ruff · pytest 256개 · GitHub Actions |
 
 ## 실행
 

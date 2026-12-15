@@ -2,15 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server
-from src import auth, projects, quizzes, reqlog, sessions, tracker, usage
-
-
-@pytest.fixture(autouse=True)
-def isolated_db(tmp_path, monkeypatch):
-    db_path = tmp_path / "study-agent.db"
-    for module in (sessions, projects, auth, usage, quizzes, tracker, reqlog):
-        monkeypatch.setattr(module, "DB_PATH", db_path)
-    monkeypatch.setattr(projects, "PROJECTS_ROOT", tmp_path / "projects")
+from src import auth, db, notes, tracker, usage
 
 
 def _signup(client, username="alice", password="password1", **extra):
@@ -32,9 +24,8 @@ def test_login_token_is_not_stored_in_plain_text(tmp_path):
     user = auth.create_user("alice", "password1")
     token = auth.create_login(user["id"])
 
-    conn = auth.get_connection()
-    stored = [row[0] for row in conn.execute("SELECT token_hash FROM logins")]
-    conn.close()
+    with db.connect() as conn:
+        stored = [row[0] for row in conn.execute("SELECT token_hash FROM logins").fetchall()]
 
     assert token not in stored
     assert auth.user_for_token(token)["username"] == "alice"
@@ -117,7 +108,7 @@ def test_users_never_see_each_others_projects():
         "/api/notes", data={"project_id": project_id}, files=[("files", ("x.txt", b"hi", "text/plain"))]
     )
     assert upload.status_code == 404
-    assert not projects.notes_dir(project_id).exists()
+    assert notes.names(project_id) == set()
 
 
 def test_session_cannot_be_reused_under_another_project(monkeypatch):
@@ -172,8 +163,7 @@ def test_upload_strips_directories_from_filenames(monkeypatch, fake_openai_facto
     )
 
     assert res.status_code == 200
-    assert (projects.notes_dir(project_id) / "escape.txt").exists()
-    assert not (projects.PROJECTS_ROOT / "escape.txt").exists()
+    assert notes.names(project_id) == {"escape.txt"}
 
 
 def test_upload_rejects_files_over_the_size_limit(monkeypatch):
@@ -189,7 +179,7 @@ def test_upload_rejects_files_over_the_size_limit(monkeypatch):
     )
 
     assert res.status_code == 400
-    assert not projects.notes_dir(project_id).exists()
+    assert notes.names(project_id) == set()
 
 
 def test_upload_rejects_too_many_notes(monkeypatch):
@@ -230,10 +220,8 @@ def test_review_lists_due_topics_for_owner_only(monkeypatch):
     _signup(bob, "bob")
     project_id = alice.post("/api/projects", json={"name": "A"}).json()["id"]
     tracker.record_answer(project_id, "조인", False)
-    conn = tracker.get_connection()
-    with conn:
-        conn.execute("UPDATE schedule SET next_review_at = datetime('now', '-1 day')")
-    conn.close()
+    with db.connect() as conn:
+        conn.execute("UPDATE schedule SET next_review_at = now() - interval '1 day'")
 
     assert [t["topic"] for t in alice.get("/api/review", params={"project_id": project_id}).json()] == ["조인"]
     assert bob.get("/api/review", params={"project_id": project_id}).status_code == 404

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -78,7 +79,8 @@ class Settings(BaseSettings):
     max_upload_mb: int = 5
     max_notes_per_project: int = 20
 
-    db_path: Path = PROJECT_ROOT / "data" / "tracker.db"
+    # Postgres with the pgvector extension. Secret, so it never shows up in a repr or a log.
+    database_url: SecretStr | None = None
 
 
 settings = Settings()

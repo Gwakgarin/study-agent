@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server
-from src import agent, auth, projects, quizzes, reqlog, sessions, tracker, usage
+from src import agent, sessions
 from tests.conftest import FakeOpenAI, make_stream
 
 
@@ -59,10 +59,6 @@ def test_stream_stops_runaway_tool_loop(monkeypatch):
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    db_path = tmp_path / "study-agent.db"
-    for module in (sessions, projects, auth, usage, quizzes, tracker, reqlog):
-        monkeypatch.setattr(module, "DB_PATH", db_path)
-    monkeypatch.setattr(projects, "PROJECTS_ROOT", tmp_path / "projects")
     c = TestClient(server.app)
     c.post("/api/auth/signup", json={"username": "alice", "password": "password1"})
     return c

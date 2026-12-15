@@ -4,21 +4,21 @@
 
 ```bash
 cp .env.example .env
-# .env에 OPENAI_API_KEY 입력
+# .env에 OPENAI_API_KEY 입력 (compose는 자체 Postgres를 함께 띄웁니다)
 
 docker compose up --build
 ```
 
-`http://localhost:8000`에서 바로 사용할 수 있습니다. 이미지 빌드 단계에서 React를 빌드하고, FastAPI가 API와 빌드된 화면을 함께 서빙합니다. 노트·FAISS 인덱스·학습 기록(`data/`)은 볼륨으로 연결돼 컨테이너를 다시 만들어도 유지됩니다.
+`http://localhost:8000`에서 바로 사용할 수 있습니다. 이미지 빌드 단계에서 React를 빌드하고, FastAPI가 API와 빌드된 화면을 함께 서빙합니다. 계정, 노트, 벡터, 학습 기록은 Postgres(`pgdata` 볼륨)에 저장돼 컨테이너를 다시 만들어도 유지됩니다.
 
 ## Fly.io 배포
 
-Docker 이미지를 그대로 배포합니다. SQLite와 FAISS 인덱스가 있는 `/app/data`에 볼륨을 붙여 재배포해도 데이터가 남습니다 (`fly.toml`).
+Docker 이미지를 그대로 배포합니다. 데이터는 `DATABASE_URL`의 Postgres(pgvector)에 있습니다. 기존 SQLite/FAISS 데이터를 옮기는 순서와 되돌리는 방법은 [Postgres 전환](postgres.md)을 따르세요.
 
 ```bash
 fly launch --no-deploy --copy-config        # 앱 이름은 fly.toml의 app 값
 fly volumes create recap_data --size 1 --region nrt
-fly secrets set OPENAI_API_KEY=...
+fly secrets set OPENAI_API_KEY=... DATABASE_URL=...
 fly deploy
 ```
 
@@ -42,7 +42,7 @@ fly deploy
 ## 노트 색인 (CLI)
 
 ```bash
-python -m src.ingest <project_id>
+python -m src.ingest <project_id> <노트 파일> [<노트 파일> ...]
 ```
 
-`data/projects/<project_id>/notes/`에 노트 파일을 넣고 실행하면 FAISS 인덱스가 생성됩니다. 화면이나 API로 올리면 자동으로 색인됩니다. 이미 임베딩한 조각은 캐시(`embeddings.npz`)에서 다시 쓰므로, 노트를 하나 추가하면 그 노트만 새로 임베딩합니다.
+노트 원본, 조각, 벡터를 한 트랜잭션으로 저장합니다. 화면이나 API로 올려도 같습니다. 같은 과목에서 이미 임베딩한 조각은 다시 임베딩하지 않습니다.

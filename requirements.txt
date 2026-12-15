@@ -1,5 +1,6 @@
 openai>=2.53,<3
-faiss-cpu
+psycopg[binary,pool]>=3.2,<4
+pgvector
 pypdf
 pydantic-settings
 numpy
