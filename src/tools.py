@@ -17,23 +17,58 @@ QUIZ_MODEL = settings.quiz_model
 
 
 def search_notes(
-    project_id: str, query: str, k: int = 5, _question: str | None = None, _trace=None
+    project_id: str,
+    query: str,
+    k: int = 5,
+    _question: str | None = None,
+    _trace=None,
+    _memo: dict | None = None,
 ) -> list[dict]:
-    results = _search_notes(project_id, query, k=k, trace=_trace)
-    if not settings.answer_gate or can_answer(query, results, _question, trace=_trace, stage="first"):
+    """Search, check the results can answer, and retry with other wording if they cannot.
+
+    _memo holds what this turn already worked out. The prompt asks the model to search a second
+    time when the first misses, and that second call used to repeat the same checks from the top
+    (same question, same chunks, same verdicts): about six model calls for nothing.
+    """
+    memo = _memo if _memo is not None else {}
+
+    def search(text: str) -> list[dict]:
+        key = ("search", text, k)
+        if key not in memo:
+            memo[key] = _search_notes(project_id, text, k=k, trace=_trace)
+        return [dict(chunk) for chunk in memo[key]]
+
+    def answerable(text: str, chunks: list[dict], question: str | None, stage: str) -> bool:
+        key = ("gate", text, question, tuple(c["text"] for c in chunks))
+        if key not in memo:
+            verdict = can_answer(text, chunks, question, trace=_trace, stage=stage)
+            # A verdict the gate gave only because it failed open is not worth keeping.
+            if _trace is not None and _trace.gate and _trace.gate[-1].get("error"):
+                return verdict
+            memo[key] = verdict
+        return memo[key]
+
+    def expansion(text: str) -> list[str]:
+        key = ("expand", text)
+        if key not in memo:
+            memo[key] = expand_query(text, trace=_trace)
+        return memo[key]
+
+    results = search(query)
+    if not settings.answer_gate or answerable(query, results, _question, "first"):
         return results
     # The model's query is often just keywords and can miss what the user's own wording finds.
     if _question and _question != query:
-        retry = _search_notes(project_id, _question, k=k, trace=_trace)
-        if can_answer(_question, retry, trace=_trace, stage="user_wording"):
+        retry = search(_question)
+        if answerable(_question, retry, None, "user_wording"):
             return retry
     # Still nothing: the question may describe a concept instead of naming it.
     if settings.query_expansion:
-        terms = expand_query(_question or query, trace=_trace)
+        terms = expansion(_question or query)
         if terms:
             expanded = f"{_question or query} {' '.join(terms)}"
-            extra = _search_notes(project_id, expanded, k=k, trace=_trace)
-            if can_answer(_question or query, extra, trace=_trace, stage="expanded"):
+            extra = search(expanded)
+            if answerable(_question or query, extra, None, "expanded"):
                 return extra
     return []
 
@@ -159,8 +194,11 @@ TOOL_SCHEMAS = [
 def build_tool_functions(project_id: str, question: str | None = None, trace=None) -> dict:
     """Bind each tool to a specific project so the model never has to name one itself.
     trace (src/reqlog.Trace), when given, collects searches, gate decisions and token use."""
+    memo: dict = {}  # shared by every search of this turn
     return {
-        "search_notes": functools.partial(search_notes, project_id, _question=question, _trace=trace),
+        "search_notes": functools.partial(
+            search_notes, project_id, _question=question, _trace=trace, _memo=memo
+        ),
         "generate_quiz": functools.partial(generate_quiz, project_id, _trace=trace),
         "record_answer": functools.partial(record_answer, project_id),
         "get_weak_topics": functools.partial(get_weak_topics, project_id),

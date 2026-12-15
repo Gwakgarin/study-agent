@@ -175,3 +175,66 @@ def test_generate_quiz_rejects_malformed_quiz(monkeypatch, fake_openai_factory):
     monkeypatch.setattr(tools, "get_client", lambda: fake_client)
 
     assert "error" in tools.generate_quiz("p1", "x")
+
+
+def test_a_second_search_in_the_same_turn_reuses_the_checks_it_already_made(monkeypatch):
+    """The model searches again when the first miss; the user's-wording and expansion steps are the same."""
+    searched, gated, expanded = [], [], []
+
+    def fake_search(project_id, query, k, trace=None):
+        searched.append(query)
+        return [{"text": "회고" if "스프린트 회고" in query else "x"}]
+
+    def fake_gate(query, chunks, question=None, **_):
+        gated.append((query, question))
+        return chunks[0]["text"] == "회고"
+
+    def fake_expand(question, trace=None):
+        expanded.append(question)
+        return ["스프린트 회고"]
+
+    monkeypatch.setattr(tools, "_search_notes", fake_search)
+    monkeypatch.setattr(tools, "can_answer", fake_gate)
+    monkeypatch.setattr(tools, "expand_query", fake_expand)
+    functions = tools.build_tool_functions("p1", "한 주기 끝나고 되짚는 모임은?")
+
+    first = functions["search_notes"](query="키워드")
+    calls_after_first = (len(searched), len(gated), len(expanded))
+    second = functions["search_notes"](query="다른 키워드")
+
+    assert first == second == [{"text": "회고"}]
+    # Only the new first query was searched and checked; the rest came from the first call.
+    assert (len(searched), len(gated), len(expanded)) == (
+        calls_after_first[0] + 1,
+        calls_after_first[1] + 1,
+        calls_after_first[2],
+    )
+
+
+def test_reused_results_are_copies_so_callers_cannot_change_them(monkeypatch):
+    monkeypatch.setattr(tools, "_search_notes", lambda project_id, query, k, trace=None: [{"text": "x"}])
+    monkeypatch.setattr(tools, "can_answer", lambda query, chunks, question=None, **_: True)
+    functions = tools.build_tool_functions("p1", "질문")
+
+    functions["search_notes"](query="q")[0]["text"] = "changed"
+
+    assert functions["search_notes"](query="q") == [{"text": "x"}]
+
+
+def test_a_verdict_the_gate_gave_by_failing_open_is_not_reused(monkeypatch):
+    from src import reqlog
+
+    trace = reqlog.Trace("u", False, "p", "s", "chat", "q")
+    verdicts = iter([True, False])
+
+    def flaky_gate(query, chunks, question=None, trace=None, stage="first"):
+        verdict = next(verdicts)
+        trace.add_gate(stage, query, verdict, None, "RuntimeError: down" if verdict else None)
+        return verdict
+
+    monkeypatch.setattr(tools, "_search_notes", lambda project_id, query, k, trace=None: [{"text": "x"}])
+    monkeypatch.setattr(tools, "can_answer", flaky_gate)
+    functions = tools.build_tool_functions("p1", None, trace)
+
+    assert functions["search_notes"](query="q") == [{"text": "x"}]  # failed open
+    assert functions["search_notes"](query="q") == []  # asked again, and the real answer was no
