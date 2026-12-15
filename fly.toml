@@ -1,6 +1,8 @@
 # Fly.io deployment. Data lives in Postgres: set it with `fly secrets set DATABASE_URL=...`.
 app = "recap-study-agent"
-primary_region = "nrt"
+# Next to the database (Neon, Singapore): a chat request talks to it about a dozen times.
+# Changing this does not move a running machine; see docs/postgres.md.
+primary_region = "sin"
 
 [build]
 

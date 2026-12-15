@@ -54,7 +54,7 @@ API를 처음부터 끝까지 잰 값입니다(임시 데이터베이스, 가짜
 | 샘플 과목 만들기 | 0.5초 | 6.8초 | 2.5초 | |
 
 - 고치기 전에는 질의마다 연결 확인, BEGIN, 질의, COMMIT으로 4번 오갔습니다. 지금은 자동 커밋이고 60초 넘게 쉰 연결만 확인합니다(`src/db.py`). 여러 문장이 함께 성공해야 하는 곳은 `db.transaction()`을 씁니다. 노트 조각은 한 번에 보냅니다.
-- 그래도 채팅은 모델 시간에 **약 0.85초**가 더 붙습니다. 왕복 시간 × 횟수라서, 앱과 DB를 같은 지역에 두면 줄어듭니다(Fly `sin`). Fly 볼륨은 지역에 묶여 있어 롤백 방법과 함께 정해야 합니다.
+- 그래도 채팅은 모델 시간에 **약 0.85초**가 더 붙습니다. 왕복 시간 × 횟수라서, 앱과 DB를 같은 지역에 두면 줄어듭니다(Fly `sin`). 그래서 배포할 때 앱을 싱가포르로 옮깁니다(아래 순서). 옮긴 뒤의 지연은 아직 재지 않았습니다.
 - Neon이 잠든 상태(5분 무사용)에서 깨어나는 시간은 재지 않았습니다.
 
 ## 기존 데이터 옮기기
@@ -72,12 +72,30 @@ python -m scripts.migrate_to_postgres --data-dir /tmp/recap-data-copy
 
 ## 배포 때 순서 (아직 실행하지 않음)
 
+지금 운영에 올라간 버전은 2026-11-22의 `253ae93`입니다(`fly releases`로 다시 확인). 그래서 이번 배포는 Postgres 전환만이 아니라 요청 로그, 비용 상한, 모델 `gpt-6-luna`, TypeScript 화면까지 **처음으로 함께** 운영에 올라갑니다.
+
+한 번에 하나만 바꾸도록 두 단계로 나눕니다. 각 단계 뒤에 `fly machine list`와 `fly volumes list`를 확인합니다. 아래 명령은 운영에서 실행해 본 적이 없어서, 결과를 보고 다음으로 넘어갑니다.
+
+### 배포 전
+
+1. 로컬 서버에 실제 OpenAI 키를 넣고 질문 한 번을 합니다. 답이 오고 `request_log`에 `gpt-6-luna` 행이 남는지 확인합니다.
+2. `fly auth login` 후 `fly releases`, `fly machine list`, `fly volumes list` 결과를 적어 둡니다.
+
+### 1단계: Postgres 전환 (서버는 도쿄 그대로)
+
 1. 운영 데이터를 내려받습니다: `fly ssh console -C "tar czf /tmp/data.tgz -C /app data"` 후 `fly ssh sftp get /tmp/data.tgz`.
 2. 새 폴더에 풀고, `DATABASE_URL`을 Neon으로 둔 로컬에서 위 스크립트를 `--dry-run`, 그다음 실제로 실행합니다.
-3. `fly secrets set DATABASE_URL=...` 후 `fly deploy`.
-4. 로그인, 기존 대화, 노트 목록, 질문 한 번을 확인합니다.
+3. `fly secrets set DATABASE_URL=...` 후 `fly deploy`. 이미 있는 도쿄 서버가 새 버전으로 바뀝니다(`primary_region`은 새로 만드는 서버에만 쓰입니다).
+4. 로그인, 기존 대화, 노트 목록, 질문 한 번을 확인합니다. DB가 싱가포르라 느린 상태가 정상입니다.
 
-1번과 3번 사이에 운영에서 생긴 기록은 옮겨지지 않습니다. 이 명령들은 운영에서 실행해 본 적이 없습니다.
+1번과 3번 사이에 운영에서 생긴 기록은 옮겨지지 않습니다.
+
+### 2단계: 서버를 싱가포르로 (속도)
+
+1. `fly scale count 1 --region sin`. `fly.toml`에 볼륨 설정이 남아 있어 싱가포르에 빈 볼륨이 생길 것으로 보입니다. 새 코드는 거기에 쓰지 않습니다.
+2. 새 서버가 새 버전인지(`fly releases`, `fly machine list`의 이미지) 확인합니다.
+3. 도쿄 서버의 id로 `fly machine destroy <id> --force`. **`fly volumes destroy`는 실행하지 않습니다.** 서버를 지워도 볼륨은 남습니다([Fly 문서](https://docs.fly.io/launch/scale-count)). 옮긴 뒤에는 볼륨이 두 개입니다.
+4. 같은 항목을 다시 확인하고 첫 글자까지의 시간을 잽니다.
 
 ## 되돌리기
 
@@ -85,7 +103,12 @@ python -m scripts.migrate_to_postgres --data-dir /tmp/recap-data-copy
 
 | 데이터 | 위치 |
 |---|---|
-| 운영 SQLite, 노트, FAISS | Fly 볼륨 `recap_data` (`/app/data/tracker.db`, `/app/data/projects/`) |
+| 운영 SQLite, 노트, FAISS | Fly 도쿄 볼륨 `recap_data` (`/app/data/tracker.db`, `/app/data/projects/`) |
 | 로컬 SQLite, 노트, FAISS | `~/study-agent/data/` |
 
-되돌릴 때는 전환 전 커밋(`7268f24`)을 다시 배포합니다(`git checkout 7268f24 && fly deploy`). 볼륨이 그대로 연결돼 있어 예전 파일을 바로 읽습니다. **전환 후 Postgres에 쌓인 계정, 대화, 노트는 되돌아간 앱에 없습니다.** 되돌릴 필요가 없다고 확인하기 전까지 `fly.toml`의 볼륨 설정을 지우지 않습니다.
+되돌릴 버전은 전환 전에 운영에 있던 커밋(`253ae93`, `fly.toml`이 도쿄)입니다.
+
+- **1단계에서 문제가 생기면:** `git checkout 253ae93 && fly deploy`. 볼륨이 연결된 그대로라 예전 파일을 바로 읽습니다.
+- **2단계 뒤라면:** `git checkout 253ae93`, `fly scale count 1 --region nrt`를 실행하고 `fly volumes list`에서 **남겨 둔 도쿄 볼륨**이 연결됐는지 봅니다. 새 빈 볼륨이 생겼다면 배포하지 말고 멈춥니다. 연결됐으면 싱가포르 서버를 지우고 `fly deploy`합니다. 예전 볼륨이 다시 연결된다는 것은 Fly 문서 설명이며 직접 해 보지 않았습니다.
+
+**전환 후 Postgres에 쌓인 계정, 대화, 노트는 되돌아간 앱에 없습니다.** 되돌릴 필요가 없다고 확인하기 전까지 도쿄 볼륨을 지우지 않습니다.

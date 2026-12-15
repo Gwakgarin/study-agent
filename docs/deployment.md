@@ -17,7 +17,7 @@ Docker 이미지를 그대로 배포합니다. 데이터는 `DATABASE_URL`의 Po
 
 ```bash
 fly launch --no-deploy --copy-config        # 앱 이름은 fly.toml의 app 값
-fly volumes create recap_data --size 1 --region nrt
+fly volumes create recap_data --size 1 --region sin
 fly secrets set OPENAI_API_KEY=... DATABASE_URL=...
 fly deploy
 ```
