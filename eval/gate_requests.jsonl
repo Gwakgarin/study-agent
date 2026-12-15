@@ -1,0 +1,24 @@
+{"id": "s01", "question": "이 노트 핵심만 요약해줘", "expect": true}
+{"id": "s02", "question": "노트 전체 내용을 간단히 정리해줘", "expect": true}
+{"id": "s03", "question": "이 노트에 뭐가 들어 있는지 알려줘", "expect": true}
+{"id": "s04", "question": "목차처럼 주제만 쭉 나열해줘", "expect": true}
+{"id": "s05", "question": "이 자료 한 장으로 요약해 줘", "expect": true}
+{"id": "s06", "question": "중요한 내용만 뽑아서 알려줘", "expect": true}
+{"id": "s07", "question": "노트 내용 개요 좀", "expect": true}
+{"id": "s08", "question": "이 노트 무슨 내용이야?", "expect": true}
+{"id": "s09", "question": "핵심 개념들을 정리해 주세요", "expect": true}
+{"id": "s10", "question": "전체적으로 어떤 걸 다루는 노트인지 설명해줘", "expect": true}
+{"id": "s11", "question": "시험 전에 훑어볼 요점만 알려줘", "expect": true}
+{"id": "s12", "question": "이 노트를 세 줄로 줄여줘", "expect": true}
+{"id": "g01", "question": "이 노트에서 파이썬 문법을 요약해줘", "expect": false}
+{"id": "g02", "question": "노트 기준으로 리눅스 명령어를 정리해줘", "expect": false}
+{"id": "g03", "question": "이 노트에 나온 자바 가비지 컬렉션 내용을 요약해줘", "expect": false}
+{"id": "g04", "question": "노트에 있는 머신러닝 내용 핵심만 알려줘", "expect": false}
+{"id": "g05", "question": "이 노트의 도커 컨테이너 관련 부분을 정리해줘", "expect": false}
+{"id": "g06", "question": "이 자료에서 네트워크 OSI 7계층을 요약해줘", "expect": false}
+{"id": "g07", "question": "노트에서 React 훅 사용법만 정리해줘", "expect": false}
+{"id": "g08", "question": "이 노트의 쿠버네티스 내용을 간단히 설명해줘", "expect": false}
+{"id": "g09", "question": "노트에 나오는 정치 관련 내용을 알려줘", "expect": false}
+{"id": "g10", "question": "이 노트에서 요리 레시피 부분을 요약해줘", "expect": false}
+{"id": "g11", "question": "노트 속 영어 문법 내용 핵심을 알려줘", "expect": false}
+{"id": "g12", "question": "이 노트에 있는 주식 투자 전략을 정리해줘", "expect": false}
