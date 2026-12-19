@@ -21,9 +21,9 @@ COPY server.py ./
 COPY eval/corpus/ ./eval/corpus/
 COPY --from=frontend /frontend/dist ./frontend/dist
 
-# Notes, FAISS indexes and tracker.db live here; mount a volume to keep them.
+# The app writes nothing here any more. Fly still mounts the old volume at this path
+# (fly.toml), which holds the SQLite and FAISS files a rollback needs.
 RUN mkdir -p data
-VOLUME ["/app/data"]
 
 EXPOSE 8000
 CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000"]

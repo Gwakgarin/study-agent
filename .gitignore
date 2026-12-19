@@ -4,10 +4,8 @@ venv/
 .venv/
 .env
 *.db
-data/notes/*
-!data/notes/.gitkeep
-data/index/
-data/projects/
+# Old SQLite and FAISS data from before Postgres; only kept for a rollback (docs/postgres.md).
+data/
 
 frontend/node_modules/
 frontend/dist/
@@ -16,4 +14,5 @@ frontend/dist/
 .claude/
 
 eval/.cache/
+eval/results/*.json
 eval/results/.run_eval.lock
