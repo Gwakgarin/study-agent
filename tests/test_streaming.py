@@ -128,3 +128,78 @@ def test_refusal_is_clipped_before_the_lecture_is_shown(monkeypatch):
     assert shown == messages[-1]["content"]
     assert shown.startswith("노트에서 찾지 못했어요.")
     assert "CAP" not in shown
+
+
+def _with_background_gate(verdict, results, retried):
+    """Tools whose search returns at once and whose answerability check comes back later."""
+    from concurrent.futures import Future
+
+    from src.tools import PendingSearch, ToolFunctions
+
+    tools = ToolFunctions({"search_notes": lambda query: retried})
+
+    def start(query):
+        future = Future()
+        future.set_result(verdict)
+        return PendingSearch(results, future, lambda: retried)
+
+    tools.start_search = start
+    return tools
+
+
+def _search_then(*replies):
+    first = make_stream(tool_calls=[(0, "call_1", "search_notes", ['{"query": "조인"}'])])
+    return FakeOpenAI(chat_responses=[first, *replies])
+
+
+def test_the_answer_starts_before_the_check_and_is_shown_when_it_passes(monkeypatch):
+    fake = _search_then(make_stream(["조인은", " ..."]))
+    tools = _with_background_gate(True, [{"text": "조인 설명"}], [])
+    messages = agent.new_conversation() + [{"role": "user", "content": "조인?"}]
+
+    events = _run(messages, fake, tools, monkeypatch)
+
+    assert "".join(t for k, t in events if k == "delta") == "조인은 ..."
+    assert json.loads(messages[-2]["content"]) == [{"text": "조인 설명"}]
+    assert len(fake.chat.completions.calls) == 2
+
+
+def test_the_answer_is_dropped_and_redone_when_the_check_fails(monkeypatch):
+    fake = _search_then(
+        make_stream(["노트에 없는 내용을 지어낸 답"]),
+        make_stream(["노트에서 찾지 못했어요."]),
+    )
+    tools = _with_background_gate(False, [{"text": "엉뚱한 조각"}], [])
+    messages = agent.new_conversation() + [{"role": "user", "content": "조인?"}]
+
+    events = _run(messages, fake, tools, monkeypatch)
+
+    shown = "".join(t for k, t in events if k == "delta")
+    assert "지어낸" not in shown
+    assert shown.startswith("노트에서 찾지 못했어요.")
+    # The model saw the retried (empty) results on the redone round, not the first ones.
+    assert json.loads(messages[-2]["content"]) == []
+    assert len(fake.chat.completions.calls) == 3
+
+
+def test_a_failed_check_uses_the_retried_results(monkeypatch):
+    fake = _search_then(make_stream(["첫 답"]), make_stream(["다시 찾은 답"]))
+    tools = _with_background_gate(False, [{"text": "첫 조각"}], [{"text": "다시 찾은 조각"}])
+    messages = agent.new_conversation() + [{"role": "user", "content": "조인?"}]
+
+    events = _run(messages, fake, tools, monkeypatch)
+
+    assert "".join(t for k, t in events if k == "delta") == "다시 찾은 답"
+    assert json.loads(messages[-2]["content"]) == [{"text": "다시 찾은 조각"}]
+
+
+def test_the_check_is_not_run_in_the_background_when_turned_off(monkeypatch):
+    monkeypatch.setattr(agent.settings, "parallel_gate", False)
+    fake = _search_then(make_stream(["답"]))
+    tools = _with_background_gate(False, [{"text": "조각"}], [])
+    messages = agent.new_conversation() + [{"role": "user", "content": "조인?"}]
+
+    _run(messages, fake, tools, monkeypatch)
+
+    # The plain tool ran (its result, []), not the optimistic one.
+    assert json.loads(messages[-2]["content"]) == []

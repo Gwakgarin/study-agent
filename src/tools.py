@@ -3,6 +3,7 @@
 import functools
 import json
 import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from src.config import settings
 from src.expand import expand_query
@@ -16,15 +17,38 @@ from src.tracker import record_answer as _record_answer
 QUIZ_MODEL = settings.quiz_model
 
 
-def search_notes(
+class PendingSearch:
+    """A search whose answerability check may still be running.
+
+    results is what the first search found. verdict() waits for the check on it. final() is what the
+    model should see once the check is in: the results themselves when they pass, otherwise whatever the
+    retries (the user's own wording, then expanded terms) find, or nothing. Used serially, final() is the
+    old behaviour exactly; the agent loop instead starts the next model call on results and only
+    calls verdict() before showing anything.
+    """
+
+    def __init__(self, results, verdict_future, retry):
+        self.results = results
+        self._verdict = verdict_future
+        self._retry = retry
+
+    def verdict(self) -> bool:
+        return self._verdict.result()
+
+    def final(self) -> list[dict]:
+        return self.results if self.verdict() else self._retry()
+
+
+def start_search(
     project_id: str,
     query: str,
     k: int = 5,
     _question: str | None = None,
     _trace=None,
     _memo: dict | None = None,
-) -> list[dict]:
-    """Search, check the results can answer, and retry with other wording if they cannot.
+    _background: bool = False,
+) -> PendingSearch:
+    """Search, then check the results can answer (in the background when _background is set).
 
     _memo holds what this turn already worked out. The prompt asks the model to search a second
     time when the first misses, and that second call used to repeat the same checks from the top
@@ -54,23 +78,49 @@ def search_notes(
             memo[key] = expand_query(text, trace=_trace)
         return memo[key]
 
+    def retries() -> list[dict]:
+        # The model's query is often just keywords and can miss what the user's own wording finds.
+        if _question and _question != query:
+            retry = search(_question)
+            if answerable(_question, retry, None, "user_wording"):
+                return retry
+        # Still nothing: the question may describe a concept instead of naming it.
+        if settings.query_expansion:
+            terms = expansion(_question or query)
+            if terms:
+                expanded = f"{_question or query} {' '.join(terms)}"
+                extra = search(expanded)
+                if answerable(_question or query, extra, None, "expanded"):
+                    return extra
+        return []
+
     results = search(query)
-    if not settings.answer_gate or answerable(query, results, _question, "first"):
-        return results
-    # The model's query is often just keywords and can miss what the user's own wording finds.
-    if _question and _question != query:
-        retry = search(_question)
-        if answerable(_question, retry, None, "user_wording"):
-            return retry
-    # Still nothing: the question may describe a concept instead of naming it.
-    if settings.query_expansion:
-        terms = expansion(_question or query)
-        if terms:
-            expanded = f"{_question or query} {' '.join(terms)}"
-            extra = search(expanded)
-            if answerable(_question or query, extra, None, "expanded"):
-                return extra
-    return []
+    if not settings.answer_gate:
+        return PendingSearch(results, _done(True), retries)
+    if _background:
+        return PendingSearch(results, _pool.submit(answerable, query, results, _question, "first"), retries)
+    return PendingSearch(results, _done(answerable(query, results, _question, "first")), retries)
+
+
+_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="gate")
+
+
+def _done(value: bool) -> Future:
+    future: Future = Future()
+    future.set_result(value)
+    return future
+
+
+def search_notes(
+    project_id: str,
+    query: str,
+    k: int = 5,
+    _question: str | None = None,
+    _trace=None,
+    _memo: dict | None = None,
+) -> list[dict]:
+    """Search, check the results can answer, and retry with other wording if they cannot."""
+    return start_search(project_id, query, k, _question, _trace, _memo).final()
 
 
 def generate_quiz(project_id: str, topic: str, difficulty: str = "medium", _trace=None) -> dict:
@@ -191,15 +241,28 @@ TOOL_SCHEMAS = [
 ]
 
 
+class ToolFunctions(dict):
+    """The tool name to function map, plus start_search for the streaming loop."""
+
+    start_search = None
+
+
 def build_tool_functions(project_id: str, question: str | None = None, trace=None) -> dict:
     """Bind each tool to a specific project so the model never has to name one itself.
     trace (src/reqlog.Trace), when given, collects searches, gate decisions and token use."""
     memo: dict = {}  # shared by every search of this turn
-    return {
-        "search_notes": functools.partial(
-            search_notes, project_id, _question=question, _trace=trace, _memo=memo
-        ),
-        "generate_quiz": functools.partial(generate_quiz, project_id, _trace=trace),
-        "record_answer": functools.partial(record_answer, project_id),
-        "get_weak_topics": functools.partial(get_weak_topics, project_id),
-    }
+    functions = ToolFunctions(
+        {
+            "search_notes": functools.partial(
+                search_notes, project_id, _question=question, _trace=trace, _memo=memo
+            ),
+            "generate_quiz": functools.partial(generate_quiz, project_id, _trace=trace),
+            "record_answer": functools.partial(record_answer, project_id),
+            "get_weak_topics": functools.partial(get_weak_topics, project_id),
+        }
+    )
+    # The same search with its answerability check left running, for the streaming loop.
+    functions.start_search = functools.partial(
+        start_search, project_id, _question=question, _trace=trace, _memo=memo, _background=True
+    )
+    return functions
