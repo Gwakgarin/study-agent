@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     # the gate quick; the chat loop always uses "none" (src/models.py).
     reasoning_effort: str = "none"
     answer_gate: bool = True
+    # Start answering while the answerability check is still running; see agent.run_turn_stream.
+    parallel_gate: bool = True
     # Last resort when the gate turns the first two searches away: search again with likely
     # textbook terms added (src/expand.py). Costs one extra model call, and only on those misses.
     query_expansion: bool = True

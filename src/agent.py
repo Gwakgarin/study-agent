@@ -109,55 +109,96 @@ TOOL_STATUS = {
 }
 
 
+def _close(stream) -> None:
+    close = getattr(stream, "close", None)
+    if close is not None:
+        close()
+
+
+def _read_stream(stream, pending):
+    """Read one streamed model reply, yielding ("delta", text) as it arrives.
+
+    pending, when given, is a search whose answerability check is still running while this reply is
+    being generated. Nothing is shown (and no tool call is acted on) until that check is in: if it
+    fails, the reply is thrown away and None is returned so the caller can redo the round with the
+    retried search results. Returns (usage, content, calls, held, decided) otherwise.
+    """
+    usage = None
+    content = []
+    calls: dict[int, dict] = {}
+    # The first sentence is held back until we know whether it is a refusal; if it
+    # is, only the clipped refusal is shown (see src/refusal.py).
+    held, decided = "", None
+    for chunk in stream:
+        if pending is not None:
+            ok = pending.verdict()
+            pending = None
+            if not ok:
+                _close(stream)
+                return None
+        if getattr(chunk, "usage", None) is not None:
+            usage = chunk.usage
+        if not chunk.choices:
+            continue
+        delta = chunk.choices[0].delta
+        if delta.content:
+            content.append(delta.content)
+            if decided == "pass":
+                yield "delta", delta.content
+            elif decided is None:
+                held += delta.content
+                if first_sentence_end(held) is not None or len(held) >= HOLD_CHARS:
+                    decided = "clip" if clip_refusal(held) else "pass"
+                    if decided == "pass":
+                        yield "delta", held
+        # Tool calls arrive in pieces: an id and name first, then the arguments
+        # JSON split across chunks, all keyed by the call's index.
+        for piece in delta.tool_calls or []:
+            call = calls.setdefault(piece.index, {"id": "", "name": "", "arguments": ""})
+            if piece.id:
+                call["id"] = piece.id
+            if piece.function and piece.function.name:
+                call["name"] = piece.function.name
+            if piece.function and piece.function.arguments:
+                call["arguments"] += piece.function.arguments
+    if pending is not None and not pending.verdict():
+        return None
+    return usage, content, calls, held, decided
+
+
 def run_turn_stream(messages: list[dict], project_id: str, trace=None):
     """Same loop as run_turn, but yields ("status", text) while tools run and
-    ("delta", text) as the final answer is generated. messages is updated in place."""
+    ("delta", text) as the final answer is generated. messages is updated in place.
+
+    A lone search_notes call returns its results right away and the answerability check runs
+    alongside the next model call, which used to wait for it (about one model call of waiting on
+    every answerable question). The reply is held until the check is in; when the check fails the
+    reply is dropped and the round is redone with the retried results, as the serial loop would
+    have had them. The dropped reply's token use is not logged."""
     client = get_client()
     tool_functions = build_tool_functions(project_id, _last_user_text(messages), trace)
 
+    pending = None  # (search, index of its tool message) from the previous round
     for round_no in range(settings.max_tool_rounds):
-        stream = client.chat.completions.create(
-            model=CHAT_MODEL,
-            messages=messages,
-            tools=TOOL_SCHEMAS,
-            tool_choice=_tool_choice(round_no),
-            **chat_options(CHAT_MODEL),
-            stream=True,
-            # Adds one last chunk with token counts and no choices.
-            stream_options={"include_usage": True},
-        )
-        usage = None
-        content = []
-        calls: dict[int, dict] = {}
-        # The first sentence is held back until we know whether it is a refusal; if it
-        # is, only the clipped refusal is shown (see src/refusal.py).
-        held, decided = "", None
-        for chunk in stream:
-            if getattr(chunk, "usage", None) is not None:
-                usage = chunk.usage
-            if not chunk.choices:
-                continue
-            delta = chunk.choices[0].delta
-            if delta.content:
-                content.append(delta.content)
-                if decided == "pass":
-                    yield "delta", delta.content
-                elif decided is None:
-                    held += delta.content
-                    if first_sentence_end(held) is not None or len(held) >= HOLD_CHARS:
-                        decided = "clip" if clip_refusal(held) else "pass"
-                        if decided == "pass":
-                            yield "delta", held
-            # Tool calls arrive in pieces: an id and name first, then the arguments
-            # JSON split across chunks, all keyed by the call's index.
-            for piece in delta.tool_calls or []:
-                call = calls.setdefault(piece.index, {"id": "", "name": "", "arguments": ""})
-                if piece.id:
-                    call["id"] = piece.id
-                if piece.function and piece.function.name:
-                    call["name"] = piece.function.name
-                if piece.function and piece.function.arguments:
-                    call["arguments"] += piece.function.arguments
+        while True:
+            stream = client.chat.completions.create(
+                model=CHAT_MODEL,
+                messages=messages,
+                tools=TOOL_SCHEMAS,
+                tool_choice=_tool_choice(round_no),
+                **chat_options(CHAT_MODEL),
+                stream=True,
+                # Adds one last chunk with token counts and no choices.
+                stream_options={"include_usage": True},
+            )
+            read = yield from _read_stream(stream, pending[0] if pending else None)
+            if read is not None:
+                break
+            search, index = pending
+            messages[index]["content"] = json.dumps(search.final(), ensure_ascii=False)
+            pending = None
+        pending = None
+        usage, content, calls, held, decided = read
 
         if trace is not None:
             trace.add_usage("chat", CHAT_MODEL, usage)
@@ -187,7 +228,15 @@ def run_turn_stream(messages: list[dict], project_id: str, trace=None):
 
         for call in ordered:
             yield "status", TOOL_STATUS.get(call["name"], "작업 중이에요")
-            result = _run_tool(tool_functions.get(call["name"]), call["name"], call["arguments"])
+            if call["name"] == "search_notes" and len(ordered) == 1 and settings.parallel_gate:
+                started = _start_search(tool_functions, call)
+                if started is not None:
+                    pending = (started, len(messages))
+                    result = started.results
+                else:
+                    result = _run_tool(tool_functions.get(call["name"]), call["name"], call["arguments"])
+            else:
+                result = _run_tool(tool_functions.get(call["name"]), call["name"], call["arguments"])
             messages.append(
                 {
                     "role": "tool",
@@ -197,3 +246,13 @@ def run_turn_stream(messages: list[dict], project_id: str, trace=None):
             )
 
     raise ToolLoopError(f"no final answer after {settings.max_tool_rounds} tool rounds")
+
+
+def _start_search(tool_functions: dict, call: dict):
+    """The search with its check left running, or None when the call cannot be started that way
+    (bad arguments, or a search that fails): the plain tool path then reports the error as before."""
+    try:
+        args = json.loads(call["arguments"] or "{}")
+        return tool_functions.start_search(**args)
+    except Exception:
+        return None
